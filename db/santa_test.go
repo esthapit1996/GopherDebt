@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"gopherdebt/models"
+	"gopherdebt/santa"
 )
 
 func santaPeople(gives_to ...string) []models.SantaParticipantRequest {
@@ -37,6 +38,10 @@ func TestSantaRecordAndLastYear(t *testing.T) {
 	}
 	if recorded.Status != SantaRecorded || len(recorded.Participants) != 6 {
 		t.Fatalf("recorded = %+v", recorded)
+	}
+	if recorded.Subject != santa.DefaultSubject || recorded.Message != santa.DefaultMessage ||
+		recorded.Rules != santa.DefaultRules || recorded.MemeURL != santa.DefaultMemeURL {
+		t.Errorf("texts left out didn't get the defaults: %+v", recorded.SantaEmailContent)
 	}
 
 	pairs, err := GetSantaLastYearPairs(d, 2027)
@@ -86,12 +91,17 @@ func TestSantaDrawLocks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	edit := &models.SantaEventRequest{Year: 2027, Budget: 25, Participants: santaPeople()[:5]}
+	subject, message, rules, meme := "Santa {year}", "Hi {name}\nyou give to {recipient}", "", ""
+	edit := &models.SantaEventRequest{Year: 2027, Budget: 25, Participants: santaPeople()[:5],
+		Subject: &subject, Message: &message, Rules: &rules, MemeURL: &meme}
 	if event, err = UpdateSantaEvent(d, event.ID, edit); err != nil {
 		t.Fatal(err)
 	}
 	if event.Budget != 25 || len(event.Participants) != 5 {
 		t.Fatalf("after edit = %+v", event)
+	}
+	if want := (models.SantaEmailContent{Subject: subject, Message: message}); event.SantaEmailContent != want {
+		t.Errorf("texts after edit = %+v, want %+v", event.SantaEmailContent, want)
 	}
 
 	ids := []int{}

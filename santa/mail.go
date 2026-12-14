@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"html"
 	htmltemplate "html/template"
 	"mime"
 	"mime/multipart"
@@ -13,14 +14,37 @@ import (
 	"net/mail"
 	"net/smtp"
 	"net/textproto"
+	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	texttemplate "text/template"
 	"time"
+	"unicode/utf8"
 )
 
-// Letter is one participant's email: who they give to, plus the year's rules
+// The email every year starts with: what the app sent before the texts became editable.
+// Placeholders: {name} (the giver), {recipient}, {year}, {budget}, {wishlist} (the link).
+const (
+	DefaultSubject = "Secret Santa 🎅🏻✨"
+	DefaultMessage = "Dear {name}, your chosen person for secret santa this year is... {recipient}!"
+	DefaultRules   = "{budget}€ limit per person (the gift can also cost less… even 1€, it doesn't have to be {budget}€. But not more)\n" +
+		"1 gift for 1 person (if the gift has 2 parts, just pack them in 1 box together)\n" +
+		"You can create a wishlist here so others can get ideas for what to buy you! 🎄🎁 {wishlist}"
+	// The Christmas meme every Secret Santa email ends with (a tradition, kept from the old script)
+	DefaultMemeURL = "https://static.boredpanda.com/blog/wp-content/uploads/2018/11/christmas-memes-fb17.png"
+)
+
+// Limits on the editable texts
+const (
+	SubjectMax = 150
+	MessageMax = 2000
+	RulesMax   = 2000
+	URLMax     = 500
+)
+
+// Letter is one participant's email: who they give to, plus the year's texts
 type Letter struct {
 	Year         int
 	GiverName    string
@@ -28,19 +52,116 @@ type Letter struct {
 	ReceiverName string
 	Budget       int
 	WishlistURL  string
+	Subject      string
+	Message      string
+	Rules        string // one rule per line
+	MemeURL      string // empty: no image
 	// Test letters go to the organizer instead, with a made-up pair and a banner saying so
 	Test bool
 }
 
-func (l Letter) MemeURL() string {
-	return MemeURL
+// IsWebURL reports whether s is an absolute http(s) link
+func IsWebURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
 }
 
-func (l Letter) Subject() string {
-	if l.Test {
-		return "[TEST] Secret Santa 🎅🏻✨"
+// CheckContent validates a year's editable texts; the error is shown to the organizer as is
+func CheckContent(subject, message, rules, meme_url string) error {
+	switch {
+	case strings.TrimSpace(subject) == "":
+		return errors.New("The subject can't be empty")
+	case utf8.RuneCountInString(subject) > SubjectMax:
+		return fmt.Errorf("The subject can have at most %d characters", SubjectMax)
+	case strings.ContainsAny(subject, "\r\n"):
+		return errors.New("The subject must be one line")
+	case !strings.Contains(message, "{recipient}"):
+		return errors.New("The message must contain {recipient}, or nobody learns who they give to")
+	case utf8.RuneCountInString(message) > MessageMax:
+		return fmt.Errorf("The message can have at most %d characters", MessageMax)
+	case utf8.RuneCountInString(rules) > RulesMax:
+		return fmt.Errorf("The rules can have at most %d characters", RulesMax)
+	case len(meme_url) > URLMax || (meme_url != "" && !IsWebURL(meme_url)):
+		return errors.New("The meme link must start with https://")
 	}
-	return "Secret Santa 🎅🏻✨"
+	return nil
+}
+
+// escape makes typed text safe in HTML body text. Quotes needn't be escaped outside attributes, and
+// leaving them keeps the default letter exactly what was sent before (testdata/letter_*.html).
+var escape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace
+
+var placeholder = regexp.MustCompile(`\{(name|recipient|year|budget|wishlist)\}`)
+
+// fill replaces the placeholders in s. For HTML, the typed text is escaped (line breaks kept), the
+// names are bold italic as they always were, and {wishlist} becomes the "Link to Wishlist" link.
+func (l Letter) fill(s string, as_html bool) string {
+	literal := func(t string) string {
+		if !as_html {
+			return t
+		}
+		return strings.ReplaceAll(escape(t), "\n", "<br>\n")
+	}
+	value := func(key string) string {
+		switch key {
+		case "name", "recipient":
+			v := l.GiverName
+			if key == "recipient" {
+				v = l.ReceiverName
+			}
+			if as_html {
+				return "<b><i>" + escape(v) + "</i></b>"
+			}
+			return v
+		case "year":
+			return strconv.Itoa(l.Year)
+		case "budget":
+			return strconv.Itoa(l.Budget)
+		default: // wishlist
+			if !l.hasWishlist() {
+				return ""
+			}
+			if as_html {
+				return `<a href="` + html.EscapeString(l.WishlistURL) + `">Link to Wishlist</a>`
+			}
+			return l.WishlistURL
+		}
+	}
+	var out strings.Builder
+	last := 0
+	for _, m := range placeholder.FindAllStringSubmatchIndex(s, -1) {
+		out.WriteString(literal(s[last:m[0]]))
+		out.WriteString(value(s[m[2]:m[3]]))
+		last = m[1]
+	}
+	out.WriteString(literal(s[last:]))
+	return out.String()
+}
+
+func (l Letter) hasWishlist() bool {
+	return l.WishlistURL != "" && IsWebURL(l.WishlistURL)
+}
+
+// rules gives one entry per non-blank line. A line with {wishlist} is left out when there's no link.
+func (l Letter) rules(as_html bool) []string {
+	lines := []string{}
+	for _, line := range strings.Split(l.Rules, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || (strings.Contains(line, "{wishlist}") && !l.hasWishlist()) {
+			continue
+		}
+		lines = append(lines, l.fill(line, as_html))
+	}
+	return lines
+}
+
+// FullSubject is the subject line as sent, with [TEST] in front for test letters
+func (l Letter) FullSubject() string {
+	subject := strings.Join(strings.Fields(l.fill(l.Subject, false)), " ")
+	if l.Test {
+		return "[TEST] " + subject
+	}
+	return subject
 }
 
 type colored_char struct {
@@ -65,8 +186,14 @@ func (l Letter) Title() [][]colored_char {
 	return words
 }
 
-// MemeURL is the Christmas meme every Secret Santa email ends with (a tradition, kept from the old script)
-const MemeURL = "https://static.boredpanda.com/blog/wp-content/uploads/2018/11/christmas-memes-fb17.png"
+type letter_view struct {
+	Letter
+	MessageHTML htmltemplate.HTML
+	RulesHTML   []htmltemplate.HTML
+	MessageText string
+	RulesText   []string
+	Meme        string
+}
 
 var html_letter = htmltemplate.Must(htmltemplate.New("html").Parse(`<!DOCTYPE html>
 <html>
@@ -76,14 +203,12 @@ var html_letter = htmltemplate.Must(htmltemplate.New("html").Parse(`<!DOCTYPE ht
 <td style="text-align: center; font-size: 16px;">
 {{if .Test}}<p style="background: #fff3cd; padding: 8px;">🧪 TEST EMAIL: made-up pair, not the real draw. The real email goes to {{.GiverName}} ({{.GiverEmail}}).</p>{{end}}
 <p style="font-size: 20px;"><b>{{range $i, $word := .Title}}{{if $i}} {{end}}{{range $word}}<span style="color: {{.Color}};">{{.Char}}</span>{{end}}{{end}}</b></p>
-Dear <b><i>{{.GiverName}}</i></b>, your chosen person for secret santa this year is... <b><i>{{.ReceiverName}}</i></b>!<br><br>
-<u>Rules</u>:<br><br>
-- {{.Budget}}€ limit per person (the gift can also cost less… even 1€, it doesn't have to be {{.Budget}}€. But not more)<br>
-- 1 gift for 1 person (if the gift has 2 parts, just pack them in 1 box together)<br>
-{{if .WishlistURL}}- You can create a wishlist here so others can get ideas for what to buy you! 🎄🎁 <a href="{{.WishlistURL}}">Link to Wishlist</a><br>{{end}}
-<br>
-<img src="{{.MemeURL}}" width="300" height="158" alt="Christmas meme"><br>
-</td>
+{{.MessageHTML}}<br><br>
+{{if .RulesHTML}}<u>Rules</u>:<br><br>
+{{range .RulesHTML}}- {{.}}<br>
+{{end}}{{end}}<br>
+{{if .Meme}}<img src="{{.Meme}}" width="300" height="158" alt="Christmas meme"><br>
+{{end}}</td>
 </tr>
 </table>
 </body>
@@ -95,21 +220,27 @@ var text_letter = texttemplate.Must(texttemplate.New("text").Parse(
 
 {{end}}SECRET SANTA {{.Year}}
 
-Dear {{.GiverName}}, your chosen person for secret santa this year is... {{.ReceiverName}}!
-
+{{.MessageText}}
+{{if .RulesText}}
 Rules:
-- {{.Budget}}€ limit per person (the gift can also cost less… even 1€, it doesn't have to be {{.Budget}}€. But not more)
-- 1 gift for 1 person (if the gift has 2 parts, just pack them in 1 box together)
-{{if .WishlistURL}}- You can create a wishlist here so others can get ideas for what to buy you! {{.WishlistURL}}
-{{end}}`))
+{{range .RulesText}}- {{.}}
+{{end}}{{end}}`))
 
 // Render returns the letter's plain-text and HTML bodies
-func (l Letter) Render() (text, html string, err error) {
+func (l Letter) Render() (text, html_body string, err error) {
+	view := letter_view{Letter: l, MessageText: l.fill(l.Message, false), RulesText: l.rules(false)}
+	view.MessageHTML = htmltemplate.HTML(l.fill(l.Message, true))
+	for _, rule := range l.rules(true) {
+		view.RulesHTML = append(view.RulesHTML, htmltemplate.HTML(rule))
+	}
+	if IsWebURL(l.MemeURL) {
+		view.Meme = l.MemeURL
+	}
 	var t, h bytes.Buffer
-	if err := text_letter.Execute(&t, l); err != nil {
+	if err := text_letter.Execute(&t, view); err != nil {
 		return "", "", err
 	}
-	if err := html_letter.Execute(&h, l); err != nil {
+	if err := html_letter.Execute(&h, view); err != nil {
 		return "", "", err
 	}
 	return t.String(), h.String(), nil
@@ -118,6 +249,7 @@ func (l Letter) Render() (text, html string, err error) {
 // Sender delivers one letter. Mailer is the real one; tests use a fake.
 type Sender interface {
 	Send(to string, l Letter) error
+	From() string // the sending address
 }
 
 // Mailer sends over SMTP with implicit TLS (Gmail: smtp.gmail.com:465, with an app password)
@@ -145,6 +277,10 @@ func MailerFromEnv() *Mailer {
 }
 
 const smtp_timeout = 30 * time.Second
+
+func (m *Mailer) From() string {
+	return m.User
+}
 
 func (m *Mailer) Send(to string, l Letter) error {
 	msg, err := buildMessage(m.User, to, l)
@@ -191,6 +327,11 @@ func (m *Mailer) Send(to string, l Letter) error {
 	return client.Quit()
 }
 
+// FromHeader is how the sender shows in the inbox: Secret Santa <address>
+func FromHeader(address string) string {
+	return (&mail.Address{Name: "Secret Santa", Address: address}).String()
+}
+
 // buildMessage makes a multipart/alternative email (plain text + HTML) from → to
 func buildMessage(from, to string, l Letter) ([]byte, error) {
 	to_addr, err := mail.ParseAddress(to)
@@ -231,10 +372,9 @@ func buildMessage(from, to string, l Letter) ([]byte, error) {
 	}
 
 	var msg bytes.Buffer
-	sender := mail.Address{Name: "Secret Santa", Address: from}
-	fmt.Fprintf(&msg, "From: %s\r\n", sender.String())
+	fmt.Fprintf(&msg, "From: %s\r\n", FromHeader(from))
 	fmt.Fprintf(&msg, "To: %s\r\n", (&mail.Address{Address: to_addr.Address}).String())
-	fmt.Fprintf(&msg, "Subject: %s\r\n", mime.QEncoding.Encode("utf-8", l.Subject()))
+	fmt.Fprintf(&msg, "Subject: %s\r\n", mime.QEncoding.Encode("utf-8", l.FullSubject()))
 	fmt.Fprintf(&msg, "Date: %s\r\n", time.Now().Format(time.RFC1123Z))
 	fmt.Fprintf(&msg, "MIME-Version: 1.0\r\n")
 	fmt.Fprintf(&msg, "Content-Type: multipart/alternative; boundary=%s\r\n", strconv.Quote(parts.Boundary()))

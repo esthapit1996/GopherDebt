@@ -9,9 +9,10 @@ The draw, the email and the organizer check. Pure Go with no DB or HTTP; `handle
 | File | Purpose |
 |------|---------|
 | `draw.go` | `Draw`: one random circle through everyone, avoiding banned pairs; `NewRand` |
-| `mail.go` | `Letter` (subject, plain text + HTML bodies) and `Mailer` (SMTP with implicit TLS) |
+| `mail.go` | `Letter` (subject, plain text + HTML bodies from the year's texts), `CheckContent`, the default texts and `Mailer` (SMTP with implicit TLS) |
 | `access.go` | `IsOrganizer`: is this email in `SANTA_ORGANIZERS` |
-| `santa_test.go` | Draw shape, fairness, last year's pairs, letter escaping, MIME message |
+| `santa_test.go` | Draw shape, fairness, last year's pairs, letter rendering and escaping, text checks, MIME message |
+| `testdata/letter_*.html` | Emails rendered by the code from before the texts became editable; the defaults must still give the same |
 
 ---
 
@@ -31,16 +32,24 @@ Limits: `MinParticipants` (3) and `MaxParticipants` (30).
 
 ## ✉️ The email
 
-`Letter{Year, GiverName, GiverEmail, ReceiverName, Budget, WishlistURL, Test}`:
+`Letter{Year, GiverName, GiverEmail, ReceiverName, Budget, WishlistURL, Subject, Message, Rules, MemeURL, Test}`. Subject, message, rules and meme link are each year's texts, edited by the organizers. The email is always built the same way:
 
-- `Render()` gives the plain-text and HTML bodies. HTML uses `html/template`, so names are escaped and an unsafe link (e.g. `javascript:`) can't get in.
-- The HTML ends with the Christmas meme (`MemeURL`, 300×158), as the old script's emails did.
-- `Subject()` is `Secret Santa 🎅🏻✨`, with `[TEST]` in front for test letters, which also carry a banner naming who the real letter would go to.
+1. the coloured "SECRET SANTA <year>" title,
+2. the message,
+3. "Rules:" with each non-blank rules line as a `- ` bullet (left out when there are no rules),
+4. the meme, 300×158 (left out when there's no link).
+
+Placeholders, filled in per letter: `{name}` (the giver) and `{recipient}`, bold italic in the HTML as always; `{year}`; `{budget}`; `{wishlist}`, which becomes the "Link to Wishlist" link. A rules line containing `{wishlist}` is left out when there's no wishlist link.
+
+- `Render()` gives the plain-text and HTML bodies. Typed text is escaped (`&`, `<`, `>`; line breaks become `<br>`), so it can never be HTML, and links that aren't http(s) (e.g. `javascript:`) are dropped.
+- `FullSubject()` is the subject with placeholders filled in, and `[TEST]` in front for test letters, which also carry a banner naming who the real letter would go to.
+- `CheckContent(subject, message, rules, meme_url)` is what the API accepts: a one-line subject of 1–150 characters, a message containing `{recipient}`, message and rules of at most 2000 characters each, and an http(s) meme link or none.
+- `DefaultSubject`, `DefaultMessage`, `DefaultRules` and `DefaultMemeURL` are what the app sent before the texts became editable. `TestRenderDefaultsUnchanged` compares them with `testdata/`.
 - `Mailer.Send(to, letter)` builds a `multipart/alternative` message (quoted-printable, UTF-8 subject) and sends it over TLS to `SANTA_SMTP_ADDR` (default `smtp.gmail.com:465`) as `SANTA_SMTP_USER` with `SANTA_SMTP_PASSWORD` (a Gmail app password). Each send has a 30 s deadline.
-- `MailerFromEnv()` returns nil when the user or password is missing; the handler then answers `503`.
+- `MailerFromEnv()` returns nil when the user or password is missing; the handler then answers `503`. `FromHeader(address)` is how the sender shows (`"Secret Santa" <address>`), in the email and in the preview.
 
 ---
 
 ## 🔐 Who sees it
 
-`IsOrganizer(email)` compares, ignoring case and spaces, with the comma-separated `SANTA_ORGANIZERS`. Unset means nobody. The list lives in a Fly secret rather than in code, because this repo is public.
+`Organizers()` lists the comma-separated `SANTA_ORGANIZERS`, trimmed and lowercase, and `IsOrganizer(email)` checks an email against them, ignoring case and spaces. Organizers are also the only people a test send can go to. Unset means nobody. The list lives in a Fly secret rather than in code, because this repo is public.

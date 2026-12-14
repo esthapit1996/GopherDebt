@@ -455,16 +455,20 @@ All routes sit behind `OrganizerOnly`: the caller's email must be in `SANTA_ORGA
 
 | Method | Endpoint | Function | Description |
 |--------|----------|----------|-------------|
-| GET | `/api/santa/events` | `GetEvents` | Every year with participants and the caller's `my_recipient` |
+| GET | `/api/santa/defaults` | `GetDefaults` | The default email texts |
+| POST | `/api/santa/preview` | `Preview` | One letter rendered by the same code as `Send`, from unsaved texts; returns `models.SantaPreview`. Nothing is drawn, saved or sent |
+| GET | `/api/santa/events` | `GetEvents` | Every year with participants, email texts and the caller's `my_recipient` |
 | POST | `/api/santa/events` | `CreateEvent` | New draft year; `201` |
 | POST | `/api/santa/events/record` | `RecordEvent` | A past draw with each participant's `gives_to`; `201` |
 | PUT | `/api/santa/events/:id` | `UpdateEvent` | Edit a draft |
 | DELETE | `/api/santa/events/:id` | `DeleteEvent` | Delete a year |
-| POST | `/api/santa/events/:id/test-send` | `TestSend` | Throwaway draw, every letter to the caller marked `[TEST]`; saves nothing |
+| GET | `/api/santa/organizers` | `GetOrganizers` | `[]models.SantaOrganizer`: who a test send can go to |
+| POST | `/api/santa/events/:id/test-send` | `TestSend` | Throwaway draw, every letter marked `[TEST]` to one organizer (`to`, default the caller; anyone else `400`); saves nothing |
 | POST | `/api/santa/events/:id/send` | `Send` | Draw, save (locks the year), email everyone; returns `SantaSendResult` |
 | POST | `/api/santa/events/:id/participants/:participantId/resend` | `Resend` | Email one participant again, same receiver; `502` if it fails again |
 
-- `cleanSantaEvent` trims, needs 3–30 participants with a name and unique emails, and an http(s) wishlist link or none. For a recorded draw, everyone must give to another participant and receive exactly once.
+- `cleanSantaEvent` trims, needs 3–30 participants with a name and unique emails, and an http(s) wishlist link or none. For a recorded draw, everyone must give to another participant and receive exactly once. Email texts left out (null) get the `santa.Default*` texts.
+- `cleanSantaContent` trims the email texts (keeping line breaks inside, Windows ones made plain) and runs `santa.CheckContent`: a one-line subject of 1–150 characters, a message with `{recipient}`, at most 2000 characters each for message and rules, and an http(s) meme link or none.
 - `draw` bans the pairs from `db.GetSantaLastYearPairs` (matched by email) and calls `santa.Draw` with a securely seeded generator. No valid circle → `409`.
 - **Secrecy:** responses never carry the draw; `withMyRecipient` adds only the caller's own receiver. The test send uses a different, unsaved draw, so it reveals nothing about the real one.
 - No `Mailer` → `503` before anything is drawn. One participant's failed email doesn't stop the others: their names come back in `failed`, and `Resend` retries them.

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"gopherdebt/models"
+	"gopherdebt/santa"
 )
 
 // nil DB: everything here must be rejected before the database is touched
@@ -21,6 +23,7 @@ func santaRouter(record bool) *gin.Engine {
 			c.JSON(http.StatusOK, req)
 		}
 	})
+	r.POST("/preview", h.Preview)
 	r.POST("/events/:id/send", h.Send)
 	r.POST("/events/:id/test-send", h.TestSend)
 	r.POST("/events/:id/participants/:participantId/resend", h.Resend)
@@ -59,6 +62,10 @@ func TestBindSantaEvent(t *testing.T) {
 		{"bad email", santaBody(`[{"name":"A","email":"nope"},{"name":"B","email":"b@example.com"},{"name":"C","email":"c@example.com"}]`, ""), false, 400},
 		{"same email", santaBody(`[{"name":"A","email":"a@example.com"},{"name":"B","email":"A@example.com"},{"name":"C","email":"c@example.com"}]`, ""), false, 400},
 		{"no budget", `{"year":2027,"participants":` + santaFour + `}`, false, 400},
+		{"own texts", santaBody(santaFour, `"subject":"Hi","message":"You give to {recipient}","rules":"","meme_url":"",`), false, 200},
+		{"no recipient in message", santaBody(santaFour, `"message":"Dear {name}",`), false, 400},
+		{"two-line subject", santaBody(santaFour, `"subject":"a\r\nBcc: x@example.com",`), false, 400},
+		{"bad meme", santaBody(santaFour, `"meme_url":"javascript:alert(1)",`), false, 400},
 		{"record ok", santaBody(santaFour, ""), true, 200},
 		{"record to self", santaBody(strings.Replace(santaFour, `"gives_to":"marisha@example.com"`, `"gives_to":"evan@example.com"`, 1), ""), true, 400},
 		{"record twice", santaBody(strings.Replace(santaFour, `"gives_to":"katya@example.com"`, `"gives_to":"julia@example.com"`, 1), ""), true, 400},
@@ -101,5 +108,67 @@ func TestWithMyRecipient(t *testing.T) {
 	}
 	if got := withMyRecipient(event(), "someone@example.com").MyRecipient; got != "" {
 		t.Errorf("non-participant sees %q", got)
+	}
+}
+
+// Texts left out get the defaults; given ones are trimmed with Windows line breaks made plain
+func TestBindSantaEventTexts(t *testing.T) {
+	w := santaPost(santaRouter(false), "/bind", santaBody(santaFour, `"message":"  Hi\r\nyou give to {recipient}  ",`))
+	var req models.SantaEventRequest
+	if err := json.Unmarshal(w.Body.Bytes(), &req); err != nil || w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	if *req.Message != "Hi\nyou give to {recipient}" || *req.Subject != santa.DefaultSubject ||
+		*req.Rules != santa.DefaultRules || *req.MemeURL != santa.DefaultMemeURL {
+		t.Errorf("texts = %q %q %q %q", *req.Subject, *req.Message, *req.Rules, *req.MemeURL)
+	}
+}
+
+// The preview is the letter Send would send, with nothing drawn or saved (no DB here)
+func TestSantaPreview(t *testing.T) {
+	body := `{"year":2027,"budget":30,"wishlist_url":"https://wishlist.com/x","giver_name":"Evan","giver_email":"evan@example.com",
+		"recipient_name":"Marisha","subject":"` + santa.DefaultSubject + `","message":"Dear {name}, you give to {recipient}!",
+		"rules":"Max {budget}€","meme_url":"` + santa.DefaultMemeURL + `"}`
+	w := santaPost(santaRouter(false), "/preview", body)
+	if w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	var res struct{ Data models.SantaPreview }
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	p := res.Data
+	if p.To != "evan@example.com" || p.Subject != santa.DefaultSubject || !strings.Contains(p.From, "isn't set up") {
+		t.Errorf("headers = %+v", p)
+	}
+	for _, want := range []string{"Dear <b><i>Evan</i></b>, you give to <b><i>Marisha</i></b>!", "- Max 30€<br>", santa.DefaultMemeURL} {
+		if !strings.Contains(p.HTML, want) {
+			t.Errorf("preview HTML lacks %q", want)
+		}
+	}
+	if !strings.Contains(p.Text, "Dear Evan, you give to Marisha!") {
+		t.Errorf("preview text = %q", p.Text)
+	}
+
+	bad := strings.Replace(body, "{recipient}", "someone", 1)
+	if w := santaPost(santaRouter(false), "/preview", bad); w.Code != 400 {
+		t.Errorf("message without {recipient}: got %d", w.Code)
+	}
+}
+
+type nullSender struct{}
+
+func (nullSender) Send(string, santa.Letter) error { return nil }
+func (nullSender) From() string                    { return "santa@example.com" }
+
+// A test send can only go to an organizer; anyone else is refused before the year is even loaded
+func TestSantaTestSendOnlyToOrganizers(t *testing.T) {
+	t.Setenv("SANTA_ORGANIZERS", "evan@example.com,katya@example.com")
+	r := gin.New()
+	r.POST("/events/:id/test-send", (&SantaHandler{Mailer: nullSender{}}).TestSend)
+	for _, body := range []string{`{"to":"julia@example.com"}`, `{"to":"evan@example.com.evil.com"}`, `{"to":`} {
+		if w := santaPost(r, "/events/1/test-send", body); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: got %d, want 400", body, w.Code)
+		}
 	}
 }

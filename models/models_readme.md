@@ -292,6 +292,10 @@ A GoCrumbs budget profile, used to save it and to calculate. Inputs only, never 
 | `Email` | `string` | `required,email,max=255` | Where their letter goes; unique within the year |
 | `GivesTo` | `string` | — | Only for a recorded past draw: the email of who they gave to |
 
+### SantaEmailContent
+
+A year's editable email: `Subject` (`subject`), `Message` (`message`), `Rules` (`rules`, one per line) and `MemeURL` (`meme_url`, empty: no image). Placeholders: `{name}`, `{recipient}`, `{year}`, `{budget}`, `{wishlist}`. Embedded in `SantaEvent` and `SantaPreviewRequest`.
+
 ### SantaEventRequest
 
 | Field | Type | Validation | Description |
@@ -299,17 +303,34 @@ A GoCrumbs budget profile, used to save it and to calculate. Inputs only, never 
 | `Year` | `int` | `required,min=2000,max=2100` | One per year |
 | `Budget` | `int` | `required,min=1,max=1000` | Gift limit in € |
 | `WishlistURL` | `string` | `max=500` | Optional http(s) link put in the emails |
+| `Subject`, `Message`, `Rules`, `MemeURL` | `*string` | checked by `santa.CheckContent` | The email texts; null gets the default |
 | `Participants` | `[]SantaParticipantRequest` | `required,dive` | 3–30 people (checked by the handler) |
+
+### SantaPreviewRequest
+
+`Year`, `Budget` and `WishlistURL` as in `SantaEventRequest`, the embedded `SantaEmailContent` (all four texts given), plus `GiverName` (`giver_name`, required, max 40), `GiverEmail` (`giver_email`) and `RecipientName` (`recipient_name`, required, max 40): the letter to render.
 
 ## 📤 Response Models
 
 ### SantaEvent
 
-One Secret Santa year: `ID` (`id`), `Year` (`year`), `Budget` (`budget`), `WishlistURL` (`wishlist_url`), `Status` (`status`: `draft`, `sent` or `recorded`), `CreatedAt` (`created_at`), `SentAt` (`sent_at`), `Participants` (`participants`) and `MyRecipient` (`my_recipient`, omitted when empty: the caller's own receiver).
+One Secret Santa year: `ID` (`id`), `Year` (`year`), `Budget` (`budget`), `WishlistURL` (`wishlist_url`), `Status` (`status`: `draft`, `sent` or `recorded`), the embedded `SantaEmailContent` (`subject`, `message`, `rules`, `meme_url`), `CreatedAt` (`created_at`), `SentAt` (`sent_at`), `Participants` (`participants`) and `MyRecipient` (`my_recipient`, omitted when empty: the caller's own receiver).
 
 ### SantaParticipant
 
 `ID` (`id`), `Name` (`name`), `Email` (`email`), `EmailedAt` (`emailed_at`, null until their email went out) and `ReceiverID` (`json:"-"`: the draw never leaves the server).
+
+### SantaPreview
+
+One letter as it would be sent: `From` (`from`, the From header, or a note when email isn't set up), `To` (`to`), `Subject` (`subject`), `HTML` (`html`) and `Text` (`text`).
+
+### SantaOrganizer
+
+Someone a test send can go to: `Email` (`email`) and `Name` (`name`: their account's name, or the email without an account).
+
+### SantaTestSendRequest
+
+`To` (`to`): the organizer who gets the test letters; empty means the caller.
 
 ### SantaSendResult
 

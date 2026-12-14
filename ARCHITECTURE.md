@@ -279,7 +279,9 @@ Starts listening for HTTP requests.
 │ created_by (FK)  │   │ position             │
 │ created_at       │   └──────────────────────┘
 │ sent_at          │   status: draft | sent | recorded
-└──────────────────┘   email unique per year (ignoring case)
+│ subject, message │   email unique per year (ignoring case)
+│ rules, meme_url  │   the year's email texts, edited in the app
+└──────────────────┘
 
 Deprecated: the three tables above hold the old single profile. Their data was copied once into
 the page tables below (flag in migration_flags) and the page code never writes them.

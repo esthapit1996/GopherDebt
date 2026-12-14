@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -58,13 +57,26 @@ func (h *SantaHandler) OrganizerOnly(c *gin.Context) {
 // draw (record set) must also say who gave to whom: everyone gives once and receives once.
 func cleanSantaEvent(c *gin.Context, req *models.SantaEventRequest, record bool) bool {
 	req.WishlistURL = strings.TrimSpace(req.WishlistURL)
-	if req.WishlistURL != "" {
-		u, err := url.Parse(req.WishlistURL)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			santaFail(c, http.StatusBadRequest, "Wishlist link must start with https://")
-			return false
+	if req.WishlistURL != "" && !santa.IsWebURL(req.WishlistURL) {
+		santaFail(c, http.StatusBadRequest, "Wishlist link must start with https://")
+		return false
+	}
+	content := models.SantaEmailContent{
+		Subject: santa.DefaultSubject, Message: santa.DefaultMessage,
+		Rules: santa.DefaultRules, MemeURL: santa.DefaultMemeURL,
+	}
+	for _, field := range []struct {
+		given *string
+		into  *string
+	}{{req.Subject, &content.Subject}, {req.Message, &content.Message}, {req.Rules, &content.Rules}, {req.MemeURL, &content.MemeURL}} {
+		if field.given != nil {
+			*field.into = *field.given
 		}
 	}
+	if !cleanSantaContent(c, &content) {
+		return false
+	}
+	req.Subject, req.Message, req.Rules, req.MemeURL = &content.Subject, &content.Message, &content.Rules, &content.MemeURL
 	if len(req.Participants) < santa.MinParticipants || len(req.Participants) > santa.MaxParticipants {
 		santaFail(c, http.StatusBadRequest, "Secret Santa needs 3 to 30 participants")
 		return false
@@ -104,6 +116,20 @@ func cleanSantaEvent(c *gin.Context, req *models.SantaEventRequest, record bool)
 			return false
 		}
 		received[to] = true
+	}
+	return true
+}
+
+// cleanSantaContent trims the email texts (line breaks inside stay) and checks them, writing a 400
+func cleanSantaContent(c *gin.Context, content *models.SantaEmailContent) bool {
+	unix := func(s string) string { return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n") }
+	content.Subject = strings.TrimSpace(content.Subject)
+	content.Message = strings.TrimSpace(unix(content.Message))
+	content.Rules = strings.TrimSpace(unix(content.Rules))
+	content.MemeURL = strings.TrimSpace(content.MemeURL)
+	if err := santa.CheckContent(content.Subject, content.Message, content.Rules, content.MemeURL); err != nil {
+		santaFail(c, http.StatusBadRequest, err.Error())
+		return false
 	}
 	return true
 }
@@ -285,7 +311,62 @@ func letterFor(event *models.SantaEvent, giver models.SantaParticipant, receiver
 		ReceiverName: receiver_name,
 		Budget:       event.Budget,
 		WishlistURL:  event.WishlistURL,
+		Subject:      event.Subject,
+		Message:      event.Message,
+		Rules:        event.Rules,
+		MemeURL:      event.MemeURL,
 	}
+}
+
+// GetDefaults returns the email texts a first year starts with
+func (h *SantaHandler) GetDefaults(c *gin.Context) {
+	c.JSON(http.StatusOK, models.APIResponse{Success: true, Data: models.SantaEmailContent{
+		Subject: santa.DefaultSubject, Message: santa.DefaultMessage,
+		Rules: santa.DefaultRules, MemeURL: santa.DefaultMemeURL,
+	}})
+}
+
+// Preview renders one letter exactly as it would be sent (same code as Send), from unsaved texts.
+// Nothing is drawn, saved or sent; the recipient is whoever the caller passes.
+func (h *SantaHandler) Preview(c *gin.Context) {
+	var req models.SantaPreviewRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		santaFail(c, http.StatusBadRequest, "Invalid request: "+err.Error())
+		return
+	}
+	req.WishlistURL = strings.TrimSpace(req.WishlistURL)
+	if req.WishlistURL != "" && !santa.IsWebURL(req.WishlistURL) {
+		santaFail(c, http.StatusBadRequest, "Wishlist link must start with https://")
+		return
+	}
+	if !cleanSantaContent(c, &req.SantaEmailContent) {
+		return
+	}
+	letter := santa.Letter{
+		Year:         req.Year,
+		GiverName:    strings.TrimSpace(req.GiverName),
+		GiverEmail:   strings.TrimSpace(req.GiverEmail),
+		ReceiverName: strings.TrimSpace(req.RecipientName),
+		Budget:       req.Budget,
+		WishlistURL:  req.WishlistURL,
+		Subject:      req.Subject,
+		Message:      req.Message,
+		Rules:        req.Rules,
+		MemeURL:      req.MemeURL,
+	}
+	text, html, err := letter.Render()
+	if err != nil {
+		log.Printf("ERROR Santa Preview: %v", err)
+		santaFail(c, http.StatusInternalServerError, "Failed to render the email")
+		return
+	}
+	from := "(email isn't set up on the server)"
+	if h.Mailer != nil {
+		from = santa.FromHeader(h.Mailer.From())
+	}
+	c.JSON(http.StatusOK, models.APIResponse{Success: true, Data: models.SantaPreview{
+		From: from, To: letter.GiverEmail, Subject: letter.FullSubject(), HTML: html, Text: text,
+	}})
 }
 
 func (h *SantaHandler) mailerReady(c *gin.Context) bool {
@@ -296,11 +377,45 @@ func (h *SantaHandler) mailerReady(c *gin.Context) bool {
 	return true
 }
 
-// TestSend makes a throwaway draw and emails every letter to the caller, marked as a test. Nothing
-// is saved, so the real draw stays secret.
+// GetOrganizers lists who a test send can go to: every organizer, with their account's name
+func (h *SantaHandler) GetOrganizers(c *gin.Context) {
+	organizers := []models.SantaOrganizer{}
+	for _, email := range santa.Organizers() {
+		o := models.SantaOrganizer{Email: email, Name: email}
+		user, err := db.GetUserByEmail(h.DB, email)
+		if err != nil && err != db.ErrNotFound {
+			santaDBFail(c, "GetUserByEmail", 0, err)
+			return
+		}
+		if err == nil {
+			o.Name = user.Name
+		}
+		organizers = append(organizers, o)
+	}
+	c.JSON(http.StatusOK, models.APIResponse{Success: true, Data: organizers})
+}
+
+// TestSend makes a throwaway draw and emails every letter to one organizer (the caller unless "to"
+// names another), marked as a test. Nothing is saved, so the real draw stays secret. Only organizers
+// can receive test letters, so a made-up pair never reaches another participant.
 func (h *SantaHandler) TestSend(c *gin.Context) {
 	if !h.mailerReady(c) {
 		return
+	}
+	var req models.SantaTestSendRequest
+	if c.Request.ContentLength != 0 {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			santaFail(c, http.StatusBadRequest, "Invalid request: "+err.Error())
+			return
+		}
+	}
+	to := c.GetString("santaEmail")
+	if req.To = strings.TrimSpace(req.To); req.To != "" {
+		if !santa.IsOrganizer(req.To) {
+			santaFail(c, http.StatusBadRequest, "Test emails can only go to an organizer")
+			return
+		}
+		to = req.To
 	}
 	event, ok := h.loadEvent(c)
 	if !ok {
@@ -318,7 +433,6 @@ func (h *SantaHandler) TestSend(c *gin.Context) {
 	for _, p := range event.Participants {
 		names[p.ID] = p.Name
 	}
-	to := c.GetString("santaEmail")
 	failed := []string{}
 	for _, p := range event.Participants {
 		letter := letterFor(event, p, names[draw[p.ID]])
