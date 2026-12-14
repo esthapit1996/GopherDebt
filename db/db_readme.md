@@ -102,8 +102,8 @@ This folder contains all database operations for GopherDebt. Each file handles C
 | `GetGroupSettlements` | `db *sql.DB, groupID int` | `[]models.Settlement, error` | Lists all settlements in a group |
 | `CalculateGroupBalances` | `db *sql.DB, groupID int` | `[]models.Balance, error` | **The brain!** Calculates who owes whom: nets each member's balance, then pairs debtors with creditors, both sorted by amount (largest first) and user ID (`splitNetBalances`), so the same group always gives the same pairs |
 | `GetUserBalanceInGroup` | `db *sql.DB, groupID, userID int` | `float64, error` | Gets single user's balance in a group |
-| `GetDebtOverview` | `db *sql.DB, userID int` | `[]DebtOverviewItem, error` | Shows user's net debts across all groups |
-| `GetDebtDetails` | `db *sql.DB, userID, otherUserID int` | `[]DebtDetailItem, error` | Breakdown of debts between two users |
+| `GetDebtOverview` | `db *sql.DB, userID int` | `[]DebtOverviewItem, error` | User's debts per other user across all groups, summed from each group's `CalculateGroupBalances` (via `userGroupDebts`), so the dashboard matches the group pages. Largest amount first |
+| `GetDebtDetails` | `db *sql.DB, userID, otherUserID int` | `[]DebtDetailItem, error` | What the two users owe each other per group (type `group`), from the same group balances, so the lines add up to the overview row |
 | `GetPaymentHistory` | `db *sql.DB, userID int` | `[]PaymentHistoryItem, error` | Payments made/received by the user, after their `history_cleared_at` |
 | `ClearPaymentHistory` | `db *sql.DB, userID int` | `error` | Sets `users.history_cleared_at` to now. Hides history for that user only; never deletes settlements or payments |
 

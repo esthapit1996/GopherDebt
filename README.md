@@ -63,7 +63,7 @@ go build -o gopherdebt .
 | GET | `/api/users` | Get all users |
 | DELETE | `/api/users/:id` | Delete a user (founder only; anonymized as "Deleted user" so balances and history stay correct) |
 | GET | `/api/debt-overview` | Get debt overview across all groups |
-| GET | `/api/debt-overview/:userId` | Get debt details with a specific user |
+| GET | `/api/debt-overview/:userId` | Get debts with a specific user, per group |
 | GET | `/api/payment-history` | Get payment history |
 | DELETE | `/api/payment-history` | Clear payment history |
 | PUT | `/api/profile/theme` | Update theme preference |
