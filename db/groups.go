@@ -3,6 +3,8 @@ package db
 import (
 	"database/sql"
 
+	"github.com/lib/pq"
+
 	"gopherdebt/models"
 )
 
@@ -71,7 +73,7 @@ func GetUserGroups(d *sql.DB, userID int) ([]models.Group, error) {
 		rows, err := d.Query(
 			`SELECT g.id, g.name, g.description, COALESCE(g.emoji, '💰'), g.created_by, g.created_at, g.updated_at
 		 FROM groups g INNER JOIN group_members gm ON g.id = gm.group_id
-		 WHERE gm.user_id = $1 ORDER BY g.created_at DESC`,
+		 WHERE gm.user_id = $1 ORDER BY gm.sort_order ASC NULLS FIRST, g.created_at DESC, g.id DESC`,
 			userID,
 		)
 		if err != nil {
@@ -93,6 +95,23 @@ func GetUserGroups(d *sql.DB, userID int) ([]models.Group, error) {
 		}
 		return groups, rows.Err()
 	})
+}
+
+// SetGroupOrder saves the user's own order of their groups: group_ids[0] shows first. Send the
+// whole list. IDs of groups the user isn't in are ignored, and a group left out keeps its old
+// sort_order (so it may tie with a listed one; ties fall back to newest first).
+func SetGroupOrder(d *sql.DB, user_id int, group_ids []int) error {
+	ids := make([]int64, len(group_ids))
+	for i, id := range group_ids {
+		ids[i] = int64(id)
+	}
+	_, err := d.Exec(
+		`UPDATE group_members gm SET sort_order = o.position
+		 FROM unnest($2::int[]) WITH ORDINALITY AS o(group_id, position)
+		 WHERE gm.user_id = $1 AND gm.group_id = o.group_id`,
+		user_id, pq.Array(ids),
+	)
+	return err
 }
 
 func UpdateGroup(db *sql.DB, groupID int, name, description string) (*models.Group, error) {

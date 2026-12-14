@@ -187,8 +187,8 @@ Starts listening for HTTP requests.
 │ id (PK)     │◄──┐   │ id (PK)     │◄──────│ group_id(FK) │
 │ email       │   │   │ name        │       │ user_id (FK) │──┐
 │ password    │   │   │ description │       │ joined_at    │  │
-│ name        │   │   │ emoji       │       └──────────────┘  │
-│ theme       │   │   │ created_by  │───┐                     │
+│ name        │   │   │ emoji       │       │ sort_order   │  │
+│ theme       │   │   │ created_by  │───┐   └──────────────┘  │
 └─────────────┘   │   └─────────────┘   │                     │
       ▲           │          ▲          │                     │
       │           │          │          └─────────────────────┤

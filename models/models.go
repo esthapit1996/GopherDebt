@@ -74,6 +74,11 @@ type UpdateGroupRequest struct {
 	Description string `json:"description" binding:"max=128"`
 }
 
+// ReorderGroupsRequest is the caller's whole group list in the order they want it
+type ReorderGroupsRequest struct {
+	GroupIDs []int `json:"group_ids" binding:"required,min=1,max=500,dive,min=1"`
+}
+
 // AddMemberRequest is the payload for adding a member to a group
 type AddMemberRequest struct {
 	UserID int `json:"user_id" binding:"required"`

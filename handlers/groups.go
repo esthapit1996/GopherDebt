@@ -93,6 +93,40 @@ func (h *GroupHandler) GetMyGroups(c *gin.Context) {
 	c.JSON(http.StatusOK, models.APIResponse{Success: true, Data: result})
 }
 
+// bindReorderGroups parses and validates a reorder payload, writing a 400 on failure
+func bindReorderGroups(c *gin.Context) (*models.ReorderGroupsRequest, bool) {
+	var req models.ReorderGroupsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, models.APIResponse{Success: false, Error: "Invalid request: " + err.Error()})
+		return nil, false
+	}
+	seen := make(map[int]bool, len(req.GroupIDs))
+	for _, id := range req.GroupIDs {
+		if seen[id] {
+			c.JSON(http.StatusBadRequest, models.APIResponse{Success: false, Error: "Each group may appear only once"})
+			return nil, false
+		}
+		seen[id] = true
+	}
+	return &req, true
+}
+
+// ReorderGroups saves the order of the caller's groups on their dashboard. It only changes the
+// caller's own view: other members keep their order.
+func (h *GroupHandler) ReorderGroups(c *gin.Context) {
+	user_id := c.GetInt("userID")
+	req, ok := bindReorderGroups(c)
+	if !ok {
+		return
+	}
+	if err := db.SetGroupOrder(h.DB, user_id, req.GroupIDs); err != nil {
+		log.Printf("ERROR ReorderGroups: user %d: %v", user_id, err)
+		c.JSON(http.StatusInternalServerError, models.APIResponse{Success: false, Error: "Failed to save group order"})
+		return
+	}
+	c.JSON(http.StatusOK, models.APIResponse{Success: true, Message: "Group order saved"})
+}
+
 func (h *GroupHandler) AddMember(c *gin.Context) {
 	userID := c.GetInt("userID")
 	groupID, err := strconv.Atoi(c.Param("id"))
