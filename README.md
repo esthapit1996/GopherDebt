@@ -44,7 +44,7 @@ go build -o gopherdebt .
 | `OPENAI_RECEIPT_MODEL` | No | `gpt-6-luna` | OpenAI model that reads receipts and, as a fallback, product pages for wish links |
 | `AI_DAILY_RECEIPT_SCANS` | No | `20` | AI receipt scans per user per day (over it: on-device OCR); `0` turns AI scanning off |
 | `SANTA_ORGANIZERS` | No | — | Comma-separated emails of the accounts that see Secret Santa. Unset: nobody (the feature is off). A Fly secret, so the emails stay out of this repo |
-| `SANTA_SMTP_USER` | No | — | Gmail address that sends the Secret Santa emails. Without it (or the password), drawing and sending answer `503` |
+| `SANTA_SMTP_USER` | No | — | Gmail address that sends the Secret Santa emails. Without it (or the password), drawing and sending answer `503`. A wrong password answers `502` before anything is drawn |
 | `SANTA_SMTP_PASSWORD` | No | — | That account's Gmail app password |
 | `SANTA_SMTP_ADDR` | No | `smtp.gmail.com:465` | SMTP server (implicit TLS) |
 | `AI_DAILY_WISH_LOOKUPS` | No | `50` | AI calls for wish links per user per day (page reading + name shortening; shop data is free and doesn't count). `0` turns the wish AI off (shop data only, long names cut at a word); fly.toml sets `0` for now |
@@ -225,8 +225,8 @@ Each year has its own email: `subject`, `message`, `rules` (one per line, sent a
 | PUT | `/api/santa/events/:id` | Edit a draft year, email texts included (`409` once sent or recorded, so a resend matches what everyone got) |
 | DELETE | `/api/santa/events/:id` | Delete a year (any status) |
 | GET | `/api/santa/organizers` | Who a test send can go to: each organizer's `email` and `name` (their account's name, or the email without an account) |
-| POST | `/api/santa/events/:id/test-send` | Dry run: a throwaway draw, every letter emailed with a `[TEST]` subject to one organizer, `to` (optional; default the caller). Anyone else is a `400`, so a made-up pair never reaches a participant. Nothing is saved |
-| POST | `/api/santa/events/:id/send` | Draw, lock and email everyone. Returns the year and `failed` (names whose email didn't go out). `409` when no draw avoids last year's pairs |
+| POST | `/api/santa/events/:id/test-send` | Dry run: a throwaway draw, every letter emailed with a `[TEST]` subject to one organizer, `to` (optional; default the caller). Anyone else is a `400`, so a made-up pair never reaches a participant. Last year's pairs can come up, so test sends can't reveal last year's draw. Nothing is saved |
+| POST | `/api/santa/events/:id/send` | Draw, lock and email everyone. Returns the year and `failed` (names whose email didn't go out). `409` when no draw avoids last year's pairs, `502` (nothing drawn) when the email login fails |
 | POST | `/api/santa/events/:id/participants/:participantId/resend` | Email one participant of a sent year again, same receiver |
 
 ### Access Control (Protected, Founder Only)
