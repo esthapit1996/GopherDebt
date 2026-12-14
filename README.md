@@ -76,10 +76,11 @@ go build -o gopherdebt .
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | POST | `/api/groups` | Create a new group |
-| GET | `/api/groups` | Get user's groups (with balances) |
+| GET | `/api/groups` | Get user's groups (with balances, in the user's own order) |
+| PUT | `/api/groups/order` | Save the user's own order of their groups (`group_ids`, first shows first) |
 | GET | `/api/groups/:id` | Get group details |
 | PUT | `/api/groups/:id` | Update a group |
-| DELETE | `/api/groups/:id` | Delete a group (creator only) |
+| DELETE | `/api/groups/:id` | Delete a group (any member, once all balances are settled) |
 | POST | `/api/groups/:id/members` | Add a member to group |
 | DELETE | `/api/groups/:id/members/:memberID` | Remove a member |
 

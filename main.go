@@ -157,6 +157,7 @@ func main() {
 		// Group routes
 		api.POST("/groups", groupHandler.CreateGroup)
 		api.GET("/groups", groupHandler.GetMyGroups)
+		api.PUT("/groups/order", groupHandler.ReorderGroups)
 		api.GET("/groups/:id", groupHandler.GetGroup)
 		api.PUT("/groups/:id", groupHandler.UpdateGroup)
 		api.DELETE("/groups/:id", groupHandler.DeleteGroup)

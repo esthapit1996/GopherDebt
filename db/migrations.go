@@ -345,6 +345,9 @@ func RunMigrations(db *sql.DB) error {
 			done_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 		)`,
 		`ALTER TABLE migration_flags ENABLE ROW LEVEL SECURITY`,
+		// Each member's own order of their groups on the dashboard. NULL until they reorder, and
+		// for groups they join afterwards, which then show first (newest first among themselves).
+		`ALTER TABLE group_members ADD COLUMN IF NOT EXISTS sort_order INTEGER`,
 	}
 
 	for i, migration := range migrations {

@@ -91,10 +91,15 @@ Accounts are anonymized, not removed, so other people's balances and group histo
 | Method | Endpoint | Function | Description |
 |--------|----------|----------|-------------|
 | POST | `/api/groups` | `CreateGroup` | Creates group, adds creator as member |
-| GET | `/api/groups` | `GetGroups` | Lists user's groups with their balance |
+| GET | `/api/groups` | `GetMyGroups` | Lists user's groups with their balance, in the user's own order (see below) |
+| PUT | `/api/groups/order` | `ReorderGroups` | Saves the user's own order of their groups: `{"group_ids": [3, 1, 2]}`, first shows first. 1–500 IDs, no duplicates (400 otherwise). Only changes the caller's view; IDs of groups they aren't in are ignored |
 | GET | `/api/groups/:id` | `GetGroup` | Gets single group with members |
+| PUT | `/api/groups/:id` | `UpdateGroup` | Renames a group or changes its description (any member) |
+| DELETE | `/api/groups/:id` | `DeleteGroup` | Deletes a group once every balance is settled (any member) |
 | POST | `/api/groups/:id/members` | `AddMember` | Adds user to group |
-| DELETE | `/api/groups/:id/members/:userId` | `RemoveMember` | Removes user from group |
+| DELETE | `/api/groups/:id/members/:memberID` | `RemoveMember` | Removes user from group (only once their balance is settled) |
+
+**Group order:** each member's order lives in `group_members.sort_order`. It is `NULL` until they reorder, and for groups they join later, which then show first; among those, newest first.
 
 ---
 

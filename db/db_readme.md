@@ -69,7 +69,8 @@ This folder contains all database operations for GopherDebt. Each file handles C
 |----------|------------|---------|-------------|
 | `CreateGroup` | `db, name, description, emoji string, createdBy int` | `*models.Group, error` | Creates group and adds creator as first member (uses transaction) |
 | `GetGroupByID` | `db *sql.DB, groupID int` | `*models.Group, error` | Gets group details with all members |
-| `GetUserGroups` | `db *sql.DB, userID int` | `[]models.Group, error` | Gets all groups a user belongs to |
+| `GetUserGroups` | `db *sql.DB, userID int` | `[]models.Group, error` | Gets all groups a user belongs to, in their own order (`sort_order`; unordered groups first, newest first) |
+| `SetGroupOrder` | `db *sql.DB, userID int, groupIDs []int` | `error` | Saves the user's order of their groups (`group_members.sort_order`); IDs of groups they aren't in are ignored |
 | `AddGroupMember` | `db *sql.DB, groupID, userID int` | `error` | Adds a user to a group |
 | `RemoveGroupMember` | `db *sql.DB, groupID, userID int` | `error` | Removes a user from a group |
 | `GetGroupMembers` | `db *sql.DB, groupID int` | `[]models.User, error` | Lists all members of a group |
@@ -176,7 +177,7 @@ For each expense_payment:
 |-------|---------|
 | `users` | User accounts (email, password_hash, name, theme) |
 | `groups` | Expense sharing groups (name, description, emoji) |
-| `group_members` | Many-to-many: which users are in which groups |
+| `group_members` | Many-to-many: which users are in which groups, plus each member's own `sort_order` of their groups |
 | `expenses` | Individual expenses (amount, description, who paid) |
 | `expense_splits` | How each expense is divided among users |
 | `settlements` | Direct payments between users |
