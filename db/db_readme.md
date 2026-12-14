@@ -100,7 +100,7 @@ This folder contains all database operations for GopherDebt. Each file handles C
 |----------|------------|---------|-------------|
 | `CreateSettlement` | `db, groupID, paidBy, paidTo int, amount float64` | `*models.Settlement, error` | Records a direct payment between users |
 | `GetGroupSettlements` | `db *sql.DB, groupID int` | `[]models.Settlement, error` | Lists all settlements in a group |
-| `CalculateGroupBalances` | `db *sql.DB, groupID int` | `[]models.Balance, error` | **The brain!** Calculates who owes whom |
+| `CalculateGroupBalances` | `db *sql.DB, groupID int` | `[]models.Balance, error` | **The brain!** Calculates who owes whom: nets each member's balance, then pairs debtors with creditors, both sorted by amount (largest first) and user ID (`splitNetBalances`), so the same group always gives the same pairs |
 | `GetUserBalanceInGroup` | `db *sql.DB, groupID, userID int` | `float64, error` | Gets single user's balance in a group |
 | `GetDebtOverview` | `db *sql.DB, userID int` | `[]DebtOverviewItem, error` | Shows user's net debts across all groups |
 | `GetDebtDetails` | `db *sql.DB, userID, otherUserID int` | `[]DebtDetailItem, error` | Breakdown of debts between two users |

@@ -2,10 +2,42 @@ package db
 
 import (
 	"database/sql"
+	"sort"
 	"time"
 
 	"gopherdebt/models"
 )
+
+// debtShare is what one group member is owed (as a creditor) or owes (as a debtor)
+type debtShare struct {
+	userID int
+	amount float64
+}
+
+// splitNetBalances splits net balances into creditors and debtors, each sorted by amount (largest
+// first) and then by user ID. Map order is random, so without the sort the simplified "who pays whom"
+// could change between two requests for the same group.
+func splitNetBalances(net_balances map[int]float64) (creditors, debtors []debtShare) {
+	for user_id, balance := range net_balances {
+		if balance > 0.01 {
+			creditors = append(creditors, debtShare{user_id, balance})
+		} else if balance < -0.01 {
+			debtors = append(debtors, debtShare{user_id, -balance})
+		}
+	}
+	sortShares(creditors)
+	sortShares(debtors)
+	return creditors, debtors
+}
+
+func sortShares(shares []debtShare) {
+	sort.Slice(shares, func(i, j int) bool {
+		if shares[i].amount != shares[j].amount {
+			return shares[i].amount > shares[j].amount
+		}
+		return shares[i].userID < shares[j].userID
+	})
+}
 
 func CreateSettlement(db *sql.DB, groupID, paidBy, paidTo int, amount float64) (*models.Settlement, error) {
 	var settlement models.Settlement
@@ -134,28 +166,7 @@ func CalculateGroupBalances(d *sql.DB, groupID int) ([]models.Balance, error) {
 			return nil, err
 		}
 
-		var creditors []struct {
-			userID int
-			amount float64
-		}
-		var debtors []struct {
-			userID int
-			amount float64
-		}
-
-		for userID, balance := range netBalances {
-			if balance > 0.01 {
-				creditors = append(creditors, struct {
-					userID int
-					amount float64
-				}{userID, balance})
-			} else if balance < -0.01 {
-				debtors = append(debtors, struct {
-					userID int
-					amount float64
-				}{userID, -balance})
-			}
-		}
+		creditors, debtors := splitNetBalances(netBalances)
 
 		balances := []models.Balance{} // never nil: an empty list is [] in the API, not null
 		for len(creditors) > 0 && len(debtors) > 0 {
