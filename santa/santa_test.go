@@ -5,6 +5,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/mail"
+	"os"
 	"strings"
 	"testing"
 )
@@ -124,51 +125,117 @@ func TestIsOrganizer(t *testing.T) {
 			t.Errorf("IsOrganizer(%q) = %v, want %v", email, got, want)
 		}
 	}
+	if got := strings.Join(Organizers(), ","); got != "evan@example.com,katya@example.org" {
+		t.Errorf("Organizers() = %q", got)
+	}
 	t.Setenv("SANTA_ORGANIZERS", "")
+	if len(Organizers()) != 0 {
+		t.Error("unset SANTA_ORGANIZERS must list nobody")
+	}
 	if IsOrganizer("evan@example.com") {
 		t.Error("unset SANTA_ORGANIZERS must let nobody in")
 	}
 }
 
-// Names are escaped in the HTML, and the plain text has no tags
-func TestRender(t *testing.T) {
-	l := Letter{Year: 2027, GiverName: "<b>Evan</b>", ReceiverName: "Marisha", Budget: 30, WishlistURL: "https://wishlist.com/x"}
+func defaultLetter(l Letter) Letter {
+	l.Subject, l.Message, l.Rules, l.MemeURL = DefaultSubject, DefaultMessage, DefaultRules, DefaultMemeURL
+	return l
+}
+
+// dropBlankLines removes blank lines, which don't show in an HTML email
+func dropBlankLines(s string) string {
+	lines := []string{}
+	for _, line := range strings.Split(s, "\n") {
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// With the default texts, the email is what the app sent before the texts became editable
+// (testdata was rendered by that code), apart from blank lines in the HTML source
+func TestRenderDefaultsUnchanged(t *testing.T) {
+	for _, l := range []Letter{
+		{Year: 2027, GiverName: "Evan", ReceiverName: "Marisha", Budget: 30, WishlistURL: "https://wishlist.com/gift-exchange/join/example"},
+		{Year: 2027, GiverName: "Katya", ReceiverName: "Basant", Budget: 25},
+	} {
+		_, html, err := defaultLetter(l).Render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := os.ReadFile("testdata/letter_" + l.GiverName + ".html")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dropBlankLines(html) != dropBlankLines(string(want)) {
+			t.Errorf("%s's letter changed:\n--- got\n%s\n--- want\n%s", l.GiverName, html, want)
+		}
+	}
+	if got := defaultLetter(Letter{}).FullSubject(); got != "Secret Santa 🎅🏻✨" {
+		t.Errorf("subject = %q", got)
+	}
+}
+
+// Typed text is escaped, names stay bold italic, placeholders are filled in
+func TestRenderEditedTexts(t *testing.T) {
+	l := Letter{
+		Year: 2028, GiverName: "<b>Evan</b>", ReceiverName: "Marisha", Budget: 40, WishlistURL: "https://wishlist.com/x",
+		Subject: "Santa {year} for {name}",
+		Message: "Hi {name} & co,\n<script>x</script> you give to {recipient}",
+		Rules:   "Max {budget}€\n\n  Wishes: {wishlist}  \n",
+		MemeURL: "https://example.com/meme.gif",
+	}
 	text, html, err := l.Render()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(html, "<b>Evan</b>") || !strings.Contains(html, "&lt;b&gt;Evan&lt;/b&gt;") {
-		t.Error("giver name not escaped in HTML")
+	for _, want := range []string{
+		"Hi <b><i>&lt;b&gt;Evan&lt;/b&gt;</i></b> &amp; co,<br>\n&lt;script&gt;x&lt;/script&gt; you give to <b><i>Marisha</i></b>",
+		"- Max 40€<br>\n- Wishes: <a href=\"https://wishlist.com/x\">Link to Wishlist</a><br>",
+		`<img src="https://example.com/meme.gif" width="300" height="158"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("HTML lacks %q:\n%s", want, html)
+		}
 	}
-	if !strings.Contains(html, `href="https://wishlist.com/x"`) || !strings.Contains(text, "https://wishlist.com/x") {
-		t.Error("wishlist link missing")
+	if strings.Contains(html, "<script>") || strings.Count(html, "- ") != 2 {
+		t.Errorf("unexpected HTML:\n%s", html)
 	}
-	if strings.Contains(text, "<i>") || !strings.Contains(text, "this year is... Marisha!") {
-		t.Errorf("unexpected text body:\n%s", text)
+	for _, want := range []string{"Hi <b>Evan</b> & co,\n<script>x</script> you give to Marisha", "- Max 40€\n- Wishes: https://wishlist.com/x\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text lacks %q:\n%s", want, text)
+		}
 	}
-	if strings.Contains(html, "TEST EMAIL") {
-		t.Error("real letter carries the test banner")
-	}
-	if !strings.Contains(html, `<img src="`+MemeURL+`" width="300" height="158"`) {
-		t.Error("the meme is missing")
+	if got := l.FullSubject(); got != "Santa 2028 for <b>Evan</b>" {
+		t.Errorf("subject = %q", got)
 	}
 
-	l.Test, l.GiverEmail, l.WishlistURL = true, "evan@example.com", ""
-	text, html, err = l.Render()
+	l.Test, l.GiverEmail = true, "evan@example.com"
+	text, html, _ = l.Render()
+	if !strings.Contains(html, "TEST EMAIL") || !strings.Contains(text, "TEST EMAIL") || !strings.HasPrefix(l.FullSubject(), "[TEST] ") {
+		t.Error("test letter lacks its banner or subject prefix")
+	}
+}
+
+// No wishlist link drops the lines that need one; no rules drops the heading; no meme, no image
+func TestRenderLeavesOut(t *testing.T) {
+	_, html, err := defaultLetter(Letter{Year: 2027, Budget: 30}).Render()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(html, "TEST EMAIL") || !strings.Contains(text, "TEST EMAIL") || !strings.HasPrefix(l.Subject(), "[TEST]") {
-		t.Error("test letter lacks its banner or subject prefix")
-	}
-	if strings.Contains(html, "Wishlist") {
+	if strings.Contains(html, "wishlist") {
 		t.Error("wishlist line shown without a link")
+	}
+	_, html, _ = Letter{Year: 2027, Message: "{recipient}", Rules: " \n "}.Render()
+	if strings.Contains(html, "Rules") || strings.Contains(html, "<img") {
+		t.Errorf("empty rules or meme rendered:\n%s", html)
 	}
 }
 
 // A javascript: link can't get into the email
-func TestRenderUnsafeLink(t *testing.T) {
-	_, html, err := Letter{Year: 2027, WishlistURL: "javascript:alert(1)"}.Render()
+func TestRenderUnsafeLinks(t *testing.T) {
+	_, html, err := Letter{Year: 2027, Message: "{recipient}", Rules: "{wishlist}", WishlistURL: "javascript:alert(1)", MemeURL: "javascript:alert(2)"}.Render()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,8 +244,30 @@ func TestRenderUnsafeLink(t *testing.T) {
 	}
 }
 
+func TestCheckContent(t *testing.T) {
+	long := strings.Repeat("x", SubjectMax+1)
+	cases := []struct {
+		name                          string
+		subject, message, rules, meme string
+		ok                            bool
+	}{
+		{"defaults", DefaultSubject, DefaultMessage, DefaultRules, DefaultMemeURL, true},
+		{"no rules or meme", "S", "{recipient}", "", "", true},
+		{"empty subject", " ", DefaultMessage, "", "", false},
+		{"long subject", long, DefaultMessage, "", "", false},
+		{"two-line subject", "a\nBcc: x@example.com", DefaultMessage, "", "", false},
+		{"no recipient", "S", "Dear {name}", "", "", false},
+		{"bad meme", "S", "{recipient}", "", "ftp://x/meme.png", false},
+	}
+	for _, tc := range cases {
+		if err := CheckContent(tc.subject, tc.message, tc.rules, tc.meme); (err == nil) != tc.ok {
+			t.Errorf("%s: got %v", tc.name, err)
+		}
+	}
+}
+
 func TestBuildMessage(t *testing.T) {
-	raw, err := buildMessage("santa@example.com", "Marisha <marisha@example.com>", Letter{Year: 2027, GiverName: "Marisha", ReceiverName: "Katya", Budget: 30})
+	raw, err := buildMessage("santa@example.com", "Marisha <marisha@example.com>", defaultLetter(Letter{Year: 2027, GiverName: "Marisha", ReceiverName: "Katya", Budget: 30}))
 	if err != nil {
 		t.Fatal(err)
 	}

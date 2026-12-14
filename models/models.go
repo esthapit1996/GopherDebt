@@ -359,12 +359,46 @@ type SantaParticipantRequest struct {
 	GivesTo string `json:"gives_to"`
 }
 
-// SantaEventRequest creates or edits a Secret Santa year, or records a past one
+// SantaEmailContent is a year's editable email. Placeholders: {name}, {recipient}, {year},
+// {budget}, {wishlist}. Rules hold one rule per line.
+type SantaEmailContent struct {
+	Subject string `json:"subject"`
+	Message string `json:"message"`
+	Rules   string `json:"rules"`
+	MemeURL string `json:"meme_url"`
+}
+
+// SantaEventRequest creates or edits a Secret Santa year, or records a past one. An email text
+// left out (null) gets the default, i.e. what the app sent before the texts became editable.
 type SantaEventRequest struct {
 	Year         int                       `json:"year" binding:"required,min=2000,max=2100"`
 	Budget       int                       `json:"budget" binding:"required,min=1,max=1000"`
 	WishlistURL  string                    `json:"wishlist_url" binding:"max=500"`
+	Subject      *string                   `json:"subject"`
+	Message      *string                   `json:"message"`
+	Rules        *string                   `json:"rules"`
+	MemeURL      *string                   `json:"meme_url"`
 	Participants []SantaParticipantRequest `json:"participants" binding:"required,dive"`
+}
+
+// SantaPreviewRequest renders one letter without saving or sending anything
+type SantaPreviewRequest struct {
+	Year          int    `json:"year" binding:"required,min=2000,max=2100"`
+	Budget        int    `json:"budget" binding:"required,min=1,max=1000"`
+	WishlistURL   string `json:"wishlist_url" binding:"max=500"`
+	GiverName     string `json:"giver_name" binding:"required,max=40"`
+	GiverEmail    string `json:"giver_email" binding:"max=255"`
+	RecipientName string `json:"recipient_name" binding:"required,max=40"`
+	SantaEmailContent
+}
+
+// SantaPreview is one letter exactly as it would be sent
+type SantaPreview struct {
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Subject string `json:"subject"`
+	HTML    string `json:"html"`
+	Text    string `json:"text"`
 }
 
 // SantaParticipant is one person in a Secret Santa year
@@ -380,16 +414,28 @@ type SantaParticipant struct {
 // SantaEvent is one Secret Santa year. Status: draft (editable), sent (drawn and emailed, locked)
 // or recorded (a past draw typed in, so the next draw can avoid its pairs).
 type SantaEvent struct {
-	ID           int                `json:"id"`
-	Year         int                `json:"year"`
-	Budget       int                `json:"budget"`
-	WishlistURL  string             `json:"wishlist_url"`
-	Status       string             `json:"status"`
+	ID          int    `json:"id"`
+	Year        int    `json:"year"`
+	Budget      int    `json:"budget"`
+	WishlistURL string `json:"wishlist_url"`
+	Status      string `json:"status"`
+	SantaEmailContent
 	CreatedAt    time.Time          `json:"created_at"`
 	SentAt       *time.Time         `json:"sent_at"`
 	Participants []SantaParticipant `json:"participants"`
 	// The caller's own receiver, when the caller takes part and the year is drawn
 	MyRecipient string `json:"my_recipient,omitempty"`
+}
+
+// SantaOrganizer is someone a test send can go to: an organizer, named after their account if they have one
+type SantaOrganizer struct {
+	Email string `json:"email"`
+	Name  string `json:"name"`
+}
+
+// SantaTestSendRequest picks who gets the test letters (an organizer); empty means the caller
+type SantaTestSendRequest struct {
+	To string `json:"to"`
 }
 
 // SantaSendResult is the year after sending, plus the names whose email didn't go out

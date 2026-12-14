@@ -199,7 +199,7 @@ For each expense_payment:
 | `gocrumbs_page_expenses` | A page's expense lines (like `gocrumbs_expenses`, keyed by `page_id`, deleted with the page) |
 | `gocrumbs_page_extra_pay` | A page's extra pay lines (like `gocrumbs_extra_pay`, keyed by `page_id`, deleted with the page) |
 | `migration_flags` | One row per one-time data migration that has run, so it never runs twice |
-| `santa_events` | One Secret Santa year: `year` (unique), `budget` (€), `wishlist_url`, `status` (`draft`, `sent`, `recorded`), `created_by`, `sent_at` |
+| `santa_events` | One Secret Santa year: `year` (unique), `budget` (€), `wishlist_url`, `status` (`draft`, `sent`, `recorded`), `created_by`, `sent_at`, and its email: `subject`, `message`, `rules`, `meme_url` (added with `ADD COLUMN IF NOT EXISTS`; their defaults, which years from before got, are the `santa.Default*` texts) |
 | `santa_participants` | A year's participants: `name`, `email` (unique per year ignoring case), `receiver_id` (the draw; unique per year), `emailed_at`, `position`. Deleted with the year |
 | `email_whitelist` | Approved registration emails |
 | `email_blacklist` | Blocked registration emails |
@@ -353,8 +353,8 @@ These single-profile functions and tables are deprecated: they only serve `/api/
 |----------|------------|---------|-------------|
 | `GetSantaEvents` | `db *sql.DB` | `[]models.SantaEvent, error` | Every year, newest first, with participants in the order entered |
 | `GetSantaEvent` | `db *sql.DB, eventID int` | `*models.SantaEvent, error` | One year; `ErrNotFound` |
-| `CreateSantaEvent` | `db *sql.DB, createdBy int, req *models.SantaEventRequest, status string` | `*models.SantaEvent, error` | A draft year, or with `SantaRecorded` a past draw whose pairs come from each `gives_to`. `ErrDuplicate` for a taken year or a repeated email |
-| `UpdateSantaEvent` | `db *sql.DB, eventID int, req *models.SantaEventRequest` | `*models.SantaEvent, error` | Replaces a draft's details and participants; `ErrSantaLocked`, `ErrDuplicate`, `ErrNotFound` |
+| `CreateSantaEvent` | `db *sql.DB, createdBy int, req *models.SantaEventRequest, status string` | `*models.SantaEvent, error` | A draft year, or with `SantaRecorded` a past draw whose pairs come from each `gives_to`. Email texts left out get the defaults. `ErrDuplicate` for a taken year or a repeated email |
+| `UpdateSantaEvent` | `db *sql.DB, eventID int, req *models.SantaEventRequest` | `*models.SantaEvent, error` | Replaces a draft's details, email texts and participants; `ErrSantaLocked`, `ErrDuplicate`, `ErrNotFound` |
 | `DeleteSantaEvent` | `db *sql.DB, eventID int` | `error` | Deletes the year and its participants; `ErrNotFound` |
 | `GetSantaLastYearPairs` | `db *sql.DB, year int` | `[]SantaEmailPair, error` | Giver → receiver (lowercase emails) of the latest `sent` or `recorded` year before `year`; drafts don't count |
 | `SaveSantaDraw` | `db *sql.DB, eventID int, receivers map[int]int` | `error` | Stores the draw (giver → receiver participant ID) and marks the year `sent`; `ErrSantaLocked`, `ErrSantaChanged` |

@@ -3,6 +3,10 @@ package db
 import (
 	"database/sql"
 	"fmt"
+
+	"github.com/lib/pq"
+
+	"gopherdebt/santa"
 )
 
 func RunMigrations(db *sql.DB) error {
@@ -373,6 +377,11 @@ func RunMigrations(db *sql.DB) error {
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_santa_participants_email ON santa_participants(event_id, lower(email))`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_santa_participants_receiver ON santa_participants(event_id, receiver_id)`,
 		`ALTER TABLE santa_participants ENABLE ROW LEVEL SECURITY`,
+		// Each year's editable email; years from before get what the app sent until then
+		`ALTER TABLE santa_events ADD COLUMN IF NOT EXISTS subject VARCHAR(150) NOT NULL DEFAULT ` + pq.QuoteLiteral(santa.DefaultSubject),
+		`ALTER TABLE santa_events ADD COLUMN IF NOT EXISTS message TEXT NOT NULL DEFAULT ` + pq.QuoteLiteral(santa.DefaultMessage),
+		`ALTER TABLE santa_events ADD COLUMN IF NOT EXISTS rules TEXT NOT NULL DEFAULT ` + pq.QuoteLiteral(santa.DefaultRules),
+		`ALTER TABLE santa_events ADD COLUMN IF NOT EXISTS meme_url VARCHAR(500) NOT NULL DEFAULT ` + pq.QuoteLiteral(santa.DefaultMemeURL),
 	}
 
 	for i, migration := range migrations {

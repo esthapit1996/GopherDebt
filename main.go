@@ -269,6 +269,9 @@ func main() {
 
 		// Secret Santa (organizers in SANTA_ORGANIZERS only; everyone else gets 404)
 		santaRoutes := api.Group("/santa", santaHandler.OrganizerOnly)
+		santaRoutes.GET("/defaults", santaHandler.GetDefaults)
+		santaRoutes.GET("/organizers", santaHandler.GetOrganizers)
+		santaRoutes.POST("/preview", santaHandler.Preview)
 		santaRoutes.GET("/events", santaHandler.GetEvents)
 		santaRoutes.POST("/events", santaHandler.CreateEvent)
 		santaRoutes.POST("/events/record", santaHandler.RecordEvent)

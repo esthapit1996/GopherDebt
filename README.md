@@ -10,7 +10,7 @@ A full-featured expense sharing and personal finance backend built with Go, Gin,
 - **GopherStash** — Personal expense tracker with categories and spending summaries
 - **GoWish** — Wishlist of things to buy (name, why, link, cost), personal or in shared wish groups (separate from debt groups)
 - **GoCrumbs** — Monthly "what's left" calculator: German gross-to-net (Lohnsteuer, Soli, church tax, social insurance; employees and Werkstudenten) minus rent, savings and subscriptions. Up to 15 named pages per user and work type (e.g. one per month), no AI
-- **Secret Santa** — Organizers only (`SANTA_ORGANIZERS`): one draw per year as one circle (nobody draws themselves, nobody just swaps), never last year's pairs, emailed to every participant (accounts not needed). Nobody can see the draw, the organizers included, except their own receiver
+- **Secret Santa** — Organizers only (`SANTA_ORGANIZERS`): one draw per year as one circle (nobody draws themselves, nobody just swaps), never last year's pairs, emailed to every participant (accounts not needed). Nobody can see the draw, the organizers included, except their own receiver. Each year's email (subject, message, rules, meme link) is edited in the app, can be previewed exactly as sent, and starts from the previous year's
 - **Receipt Scanning** — AI-powered receipt parsing via OpenAI (default model `gpt-6-luna`)
 - **Currency Conversion** — Live exchange rates and historical trend data
 - **Suggestion Box** — Feature suggestions with voting, comments, and status tracking
@@ -213,14 +213,19 @@ Budgets are saved as **pages**: each has a name the user picks (e.g. "January" o
 
 Only accounts whose email is in `SANTA_ORGANIZERS` get through; everyone else gets `404`, and `/api/profile` and `/api/login` return `can_secret_santa` so the menu only shows it to organizers. Participants are a name and an email each, and need no account. A year is `draft` (editable), then `sent` (drawn, emailed and locked), or `recorded` (a past draw typed in). The draw makes one circle and avoids every pair of the latest earlier `sent` or `recorded` year. The pairs are never returned: `my_recipient` is only the caller's own receiver.
 
+Each year has its own email: `subject`, `message`, `rules` (one per line, sent as a list under "Rules") and `meme_url` (empty: no image). They may use `{name}` (the giver), `{recipient}`, `{year}`, `{budget}` and `{wishlist}` (the "Link to Wishlist" link; a rules line with it is left out when there's no link). The message must contain `{recipient}`; the subject is one line of at most 150 characters. Typed text is escaped, never HTML. Texts left out of a request get the defaults, which are what the app sent before they became editable (`GET /api/santa/defaults`).
+
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/api/santa/events` | Every year, newest first, with participants (`emailed_at` each) and `my_recipient` |
-| POST | `/api/santa/events` | Create a draft year: `year`, `budget` (€), `wishlist_url` (optional, http/https), `participants` (3–30, `name` + `email`, emails unique). `409` when the year exists |
+| GET | `/api/santa/defaults` | The default email texts (`subject`, `message`, `rules`, `meme_url`) a first year starts with |
+| POST | `/api/santa/preview` | Render one letter exactly as it would be sent, from unsaved texts: `year`, `budget`, `wishlist_url`, the four texts, `giver_name`, `giver_email`, `recipient_name`. Returns `from`, `to`, `subject`, `html`, `text`. Nothing is drawn, saved or sent |
+| GET | `/api/santa/events` | Every year, newest first, with participants (`emailed_at` each), its email texts and `my_recipient` |
+| POST | `/api/santa/events` | Create a draft year: `year`, `budget` (€), `wishlist_url` (optional, http/https), the email texts (optional, see above), `participants` (3–30, `name` + `email`, emails unique). `409` when the year exists |
 | POST | `/api/santa/events/record` | Record a past draw: as above, plus each participant's `gives_to` (an email). Everyone gives and receives exactly once |
-| PUT | `/api/santa/events/:id` | Edit a draft year (`409` once sent or recorded) |
+| PUT | `/api/santa/events/:id` | Edit a draft year, email texts included (`409` once sent or recorded, so a resend matches what everyone got) |
 | DELETE | `/api/santa/events/:id` | Delete a year (any status) |
-| POST | `/api/santa/events/:id/test-send` | Dry run: a throwaway draw, every letter emailed to the caller with a `[TEST]` subject. Nothing is saved |
+| GET | `/api/santa/organizers` | Who a test send can go to: each organizer's `email` and `name` (their account's name, or the email without an account) |
+| POST | `/api/santa/events/:id/test-send` | Dry run: a throwaway draw, every letter emailed with a `[TEST]` subject to one organizer, `to` (optional; default the caller). Anyone else is a `400`, so a made-up pair never reaches a participant. Nothing is saved |
 | POST | `/api/santa/events/:id/send` | Draw, lock and email everyone. Returns the year and `failed` (names whose email didn't go out). `409` when no draw avoids last year's pairs |
 | POST | `/api/santa/events/:id/participants/:participantId/resend` | Email one participant of a sent year again, same receiver |
 

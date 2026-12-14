@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"gopherdebt/models"
+	"gopherdebt/santa"
 )
 
 // Secret Santa year statuses
@@ -23,10 +24,24 @@ var (
 )
 
 func scanSantaEvent(row scanner, e *models.SantaEvent) error {
-	return row.Scan(&e.ID, &e.Year, &e.Budget, &e.WishlistURL, &e.Status, &e.CreatedAt, &e.SentAt)
+	return row.Scan(&e.ID, &e.Year, &e.Budget, &e.WishlistURL, &e.Status, &e.CreatedAt, &e.SentAt,
+		&e.Subject, &e.Message, &e.Rules, &e.MemeURL)
 }
 
-const santaEventSelect = `SELECT id, year, budget, wishlist_url, status, created_at, sent_at FROM santa_events`
+const santaEventSelect = `SELECT id, year, budget, wishlist_url, status, created_at, sent_at,
+	subject, message, rules, meme_url FROM santa_events`
+
+// santaContent is the request's email texts, with the defaults for any left out
+func santaContent(req *models.SantaEventRequest) (subject, message, rules, meme_url string) {
+	or := func(given *string, fallback string) string {
+		if given == nil {
+			return fallback
+		}
+		return *given
+	}
+	return or(req.Subject, santa.DefaultSubject), or(req.Message, santa.DefaultMessage),
+		or(req.Rules, santa.DefaultRules), or(req.MemeURL, santa.DefaultMemeURL)
+}
 
 // santaParticipants loads participants grouped by event, in the order they were entered
 func santaParticipants(d *sql.DB, where string, args ...any) (map[int][]models.SantaParticipant, error) {
@@ -138,6 +153,7 @@ func insertSantaParticipants(tx *sql.Tx, eventID int, participants []models.Sant
 }
 
 // CreateSantaEvent creates a draft year, or with status SantaRecorded a past draw with its pairs.
+// Email texts left out get the defaults.
 // A year that already exists gives ErrDuplicate, as do two participants with one email.
 func CreateSantaEvent(d *sql.DB, createdBy int, req *models.SantaEventRequest, status string) (*models.SantaEvent, error) {
 	tx, err := d.Begin()
@@ -146,10 +162,12 @@ func CreateSantaEvent(d *sql.DB, createdBy int, req *models.SantaEventRequest, s
 	}
 	defer tx.Rollback()
 
+	subject, message, rules, meme_url := santaContent(req)
 	var event_id int
 	if err := tx.QueryRow(
-		`INSERT INTO santa_events (year, budget, wishlist_url, status, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-		req.Year, req.Budget, req.WishlistURL, status, createdBy,
+		`INSERT INTO santa_events (year, budget, wishlist_url, status, created_by, subject, message, rules, meme_url)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+		req.Year, req.Budget, req.WishlistURL, status, createdBy, subject, message, rules, meme_url,
 	).Scan(&event_id); err != nil {
 		return nil, duplicateName(err)
 	}
@@ -178,7 +196,7 @@ func lockSantaDraft(tx *sql.Tx, eventID int) error {
 	return nil
 }
 
-// UpdateSantaEvent replaces a draft year's details and participants
+// UpdateSantaEvent replaces a draft year's details, email texts and participants
 func UpdateSantaEvent(d *sql.DB, eventID int, req *models.SantaEventRequest) (*models.SantaEvent, error) {
 	tx, err := d.Begin()
 	if err != nil {
@@ -189,9 +207,11 @@ func UpdateSantaEvent(d *sql.DB, eventID int, req *models.SantaEventRequest) (*m
 	if err := lockSantaDraft(tx, eventID); err != nil {
 		return nil, err
 	}
+	subject, message, rules, meme_url := santaContent(req)
 	if _, err := tx.Exec(
-		`UPDATE santa_events SET year = $1, budget = $2, wishlist_url = $3 WHERE id = $4`,
-		req.Year, req.Budget, req.WishlistURL, eventID,
+		`UPDATE santa_events SET year = $1, budget = $2, wishlist_url = $3,
+		 subject = $4, message = $5, rules = $6, meme_url = $7 WHERE id = $8`,
+		req.Year, req.Budget, req.WishlistURL, subject, message, rules, meme_url, eventID,
 	); err != nil {
 		return nil, duplicateName(err)
 	}
