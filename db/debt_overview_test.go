@@ -70,3 +70,47 @@ func TestDebtOverviewFollowsGroupBalances(t *testing.T) {
 		}
 	}
 }
+
+// Each group in the breakdown lists the open expenses between the two users, newest first, with what
+// is left of each share after payments; fully paid expenses are left out
+func TestDebtDetailsListOpenExpenses(t *testing.T) {
+	d := testDB(t)
+	a, b := testUser(t, d, 1), testUser(t, d, 2)
+	group, err := CreateGroup(d, "Flat", "", "", a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AddGroupMember(d, group.ID, b); err != nil {
+		t.Fatal(err)
+	}
+	expense := func(paid_by, other int, description string) int {
+		t.Helper()
+		splits := []models.ExpenseSplitInput{{UserID: paid_by, Amount: 10}, {UserID: other, Amount: 10}}
+		e, err := CreateExpense(d, group.ID, paid_by, 20, description, "equal", splits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.ID
+	}
+	rent := expense(a, b, "Rent")
+	paid := expense(a, b, "Paid back")
+	food := expense(b, a, "Food")
+	if _, err := CreateExpensePayment(d, rent, b, 4, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateExpensePayment(d, paid, b, 10, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	details, err := GetDebtDetails(d, a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(details) != 1 || details[0].Amount != -4 {
+		t.Fatalf("details = %+v, want one group where A owes B 4", details)
+	}
+	got := details[0].Expenses
+	if len(got) != 2 || got[0].ExpenseID != food || got[0].Amount != -10 || got[1].ExpenseID != rent || got[1].Amount != 6 {
+		t.Errorf("expenses = %+v, want Food -10 then Rent +6", got)
+	}
+}
