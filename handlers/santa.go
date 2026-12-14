@@ -1,11 +1,14 @@
 package handlers
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -19,13 +22,19 @@ import (
 // organizers take part too: each only sees their own receiver.
 type SantaHandler struct {
 	DB     *sql.DB
-	Mailer santa.Sender // nil when SANTA_SMTP_USER / SANTA_SMTP_PASSWORD aren't set
+	Mailer santa.Sender       // nil when SANTA_SMTP_USER / SANTA_SMTP_PASSWORD aren't set
+	Inbox  santa.BounceReader // the same account's inbox, for bounces; nil like Mailer
+	// MailDomain says whether a domain takes email (santa.CanReceiveMail); nil skips the check
+	MailDomain func(ctx context.Context, domain string) (bool, error)
 }
 
 func NewSantaHandler(database *sql.DB) *SantaHandler {
-	h := &SantaHandler{DB: database}
+	h := &SantaHandler{DB: database, MailDomain: santa.CanReceiveMail}
 	if m := santa.MailerFromEnv(); m != nil {
 		h.Mailer = m
+	}
+	if in := santa.InboxFromEnv(); in != nil {
+		h.Inbox = in
 	}
 	return h
 }
@@ -143,6 +152,44 @@ func bindSantaEvent(c *gin.Context, record bool) (*models.SantaEventRequest, boo
 	return &req, cleanSantaEvent(c, &req, record)
 }
 
+const domain_timeout = 5 * time.Second
+
+// checkDomains refuses an address whose domain looks like a typo of a big provider's (gmial.com) or
+// surely takes no email (gmail.con), writing a 400. A lookup that can't tell (e.g. a DNS timeout)
+// lets the address through.
+func (h *SantaHandler) checkDomains(c *gin.Context, participants []models.SantaParticipantRequest) bool {
+	for _, p := range participants {
+		domain := santa.EmailDomain(p.Email)
+		if known := santa.LikelyTypo(domain); known != "" {
+			santaFail(c, http.StatusBadRequest, fmt.Sprintf("%s's email ends in %s: did you mean %s?", p.Name, domain, known))
+			return false
+		}
+	}
+	if h.MailDomain == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), domain_timeout)
+	defer cancel()
+	takes_mail := map[string]bool{}
+	for _, p := range participants {
+		domain := santa.EmailDomain(p.Email)
+		ok, seen := takes_mail[domain]
+		if !seen {
+			can, err := h.MailDomain(ctx, domain)
+			if err != nil {
+				log.Printf("WARN Santa domain check %s: %v", domain, err)
+				can = true
+			}
+			takes_mail[domain], ok = can, can
+		}
+		if !ok {
+			santaFail(c, http.StatusBadRequest, fmt.Sprintf("%s's email can't receive mail: %s doesn't exist or takes no email. Check for a typo", p.Name, domain))
+			return false
+		}
+	}
+	return true
+}
+
 // withMyRecipient fills in the caller's own receiver, the only pair anyone sees
 func withMyRecipient(e *models.SantaEvent, email string) *models.SantaEvent {
 	names := map[int]string{}
@@ -213,7 +260,7 @@ func (h *SantaHandler) GetEvents(c *gin.Context) {
 // CreateEvent starts a draft year
 func (h *SantaHandler) CreateEvent(c *gin.Context) {
 	req, ok := bindSantaEvent(c, false)
-	if !ok {
+	if !ok || !h.checkDomains(c, req.Participants) {
 		return
 	}
 	event, err := db.CreateSantaEvent(h.DB, c.GetInt("userID"), req, db.SantaDraft)
@@ -245,7 +292,7 @@ func (h *SantaHandler) UpdateEvent(c *gin.Context) {
 		return
 	}
 	req, ok := bindSantaEvent(c, false)
-	if !ok {
+	if !ok || !h.checkDomains(c, req.Participants) {
 		return
 	}
 	if _, err := db.UpdateSantaEvent(h.DB, event_id, req); err != nil {
@@ -473,6 +520,16 @@ func (h *SantaHandler) Send(c *gin.Context) {
 		santaFail(c, http.StatusConflict, "This year is already drawn")
 		return
 	}
+	bounced := []string{}
+	for _, p := range event.Participants {
+		if p.AddressStatus == db.SantaAddressBounced {
+			bounced = append(bounced, p.Name+" ("+p.Email+")")
+		}
+	}
+	if len(bounced) > 0 {
+		santaFail(c, http.StatusConflict, "These addresses bounced, so their emails wouldn't arrive: "+strings.Join(bounced, ", ")+". Fix them (Edit), then Check addresses again")
+		return
+	}
 	draw, ok := h.draw(c, event, true)
 	if !ok {
 		return
@@ -553,4 +610,77 @@ func (h *SantaHandler) Resend(c *gin.Context) {
 		return
 	}
 	h.respondEvent(c, http.StatusOK, event.ID)
+}
+
+// CheckAddresses emails the check notice (no names, so it gives nothing away) to each participant of
+// a draft year whose address isn't checked yet, or bounced before. An address that doesn't exist
+// bounces it back to the sending account's inbox, which ScanBounces reads.
+func (h *SantaHandler) CheckAddresses(c *gin.Context) {
+	if !h.mailerReady(c) {
+		return
+	}
+	event, ok := h.loadEvent(c)
+	if !ok {
+		return
+	}
+	if event.Status != db.SantaDraft {
+		santaFail(c, http.StatusConflict, "This year is already drawn")
+		return
+	}
+	sent, failed := 0, []string{}
+	for _, p := range event.Participants {
+		if p.AddressStatus == db.SantaAddressOK || p.AddressStatus == db.SantaAddressPending {
+			continue
+		}
+		at := time.Now()
+		if err := h.Mailer.SendNotice(p.Email, santa.Notice{Year: event.Year, Name: p.Name}); err != nil {
+			log.Printf("ERROR Santa CheckAddresses: event %d, participant %d: %v", event.ID, p.ID, err)
+			failed = append(failed, p.Name)
+			continue
+		}
+		if err := db.MarkSantaAddressChecked(h.DB, p.Email, at); err != nil {
+			log.Printf("ERROR Santa MarkSantaAddressChecked: participant %d: %v", p.ID, err)
+			failed = append(failed, p.Name)
+			continue
+		}
+		sent++
+	}
+	if event, ok = h.loadEvent(c); !ok {
+		return
+	}
+	c.JSON(http.StatusOK, models.APIResponse{
+		Success: true,
+		Data:    models.SantaCheckResult{Event: withMyRecipient(event, c.GetString("santaEmail")), Sent: sent, Failed: failed},
+	})
+}
+
+// ScanBounces reads the sending account's inbox for bounces to the address checks still waiting and
+// records them. When no check is waiting, nothing is read.
+func (h *SantaHandler) ScanBounces(c *gin.Context) {
+	if h.Inbox == nil {
+		santaFail(c, http.StatusServiceUnavailable, "Email isn't set up on the server (SANTA_SMTP_USER / SANTA_SMTP_PASSWORD)")
+		return
+	}
+	now := time.Now()
+	since, waiting, err := db.SantaBounceWindow(h.DB, now)
+	if err != nil {
+		santaDBFail(c, "SantaBounceWindow", 0, err)
+		return
+	}
+	if !waiting {
+		c.JSON(http.StatusOK, models.APIResponse{Success: true, Data: gin.H{"read": false, "bounced": 0}})
+		return
+	}
+	bounces, err := h.Inbox.Bounces(since)
+	if err != nil {
+		log.Printf("ERROR Santa ScanBounces: %v", err)
+		santaFail(c, http.StatusBadGateway, "Couldn't read the email account's inbox for bounces, please try again")
+		return
+	}
+	bounced, err := db.ApplySantaBounces(h.DB, bounces, now)
+	if err != nil {
+		santaDBFail(c, "ApplySantaBounces", 0, err)
+		return
+	}
+	c.JSON(http.StatusOK, models.APIResponse{Success: true, Data: gin.H{"read": true, "bounced": bounced}})
 }

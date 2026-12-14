@@ -318,7 +318,7 @@ One Secret Santa year: `ID` (`id`), `Year` (`year`), `Budget` (`budget`), `Wishl
 
 ### SantaParticipant
 
-`ID` (`id`), `Name` (`name`), `Email` (`email`), `EmailedAt` (`emailed_at`, null until their email went out) and `ReceiverID` (`json:"-"`: the draw never leaves the server).
+`ID` (`id`), `Name` (`name`), `Email` (`email`), `EmailedAt` (`emailed_at`, null until their email went out), the address check (`AddressStatus` (`address_status`: `unchecked`, `pending`, `ok` or `bounced`), `AddressCheckedAt` (`address_checked_at`) and `AddressBounce` (`address_bounce`, the server's answer, only when bounced)) and `ReceiverID` (`json:"-"`: the draw never leaves the server).
 
 ### SantaPreview
 
@@ -331,6 +331,10 @@ Someone a test send can go to: `Email` (`email`) and `Name` (`name`: their accou
 ### SantaTestSendRequest
 
 `To` (`to`): the organizer who gets the test letters; empty means the caller.
+
+### SantaCheckResult
+
+`Event` (`event`) after "Check addresses", `Sent` (`sent`): how many notices went out, and `Failed` (`failed`): names whose notice didn't.
 
 ### SantaSendResult
 

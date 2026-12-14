@@ -278,6 +278,8 @@ func main() {
 		santaRoutes.PUT("/events/:id", santaHandler.UpdateEvent)
 		santaRoutes.DELETE("/events/:id", santaHandler.DeleteEvent)
 		santaRoutes.POST("/events/:id/test-send", santaHandler.TestSend)
+		santaRoutes.POST("/events/:id/check-addresses", santaHandler.CheckAddresses)
+		santaRoutes.POST("/bounces/scan", santaHandler.ScanBounces)
 		santaRoutes.POST("/events/:id/send", santaHandler.Send)
 		santaRoutes.POST("/events/:id/participants/:participantId/resend", santaHandler.Resend)
 	}

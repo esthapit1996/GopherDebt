@@ -47,6 +47,7 @@ go build -o gopherdebt .
 | `SANTA_SMTP_USER` | No | — | Gmail address that sends the Secret Santa emails. Without it (or the password), drawing and sending answer `503`. A wrong password answers `502` before anything is drawn |
 | `SANTA_SMTP_PASSWORD` | No | — | That account's Gmail app password |
 | `SANTA_SMTP_ADDR` | No | `smtp.gmail.com:465` | SMTP server (implicit TLS) |
+| `SANTA_IMAP_ADDR` | No | `imap.gmail.com:993` | IMAP server (implicit TLS) where bounces to "Check addresses" are read, with the SMTP login |
 | `AI_DAILY_WISH_LOOKUPS` | No | `50` | AI calls for wish links per user per day (page reading + name shortening; shop data is free and doesn't count). `0` turns the wish AI off (shop data only, long names cut at a word); fly.toml sets `0` for now |
 
 ## API Endpoints
@@ -215,18 +216,22 @@ Only accounts whose email is in `SANTA_ORGANIZERS` get through; everyone else ge
 
 Each year has its own email: `subject`, `message`, `rules` (one per line, sent as a list under "Rules") and `meme_url` (empty: no image). They may use `{name}` (the giver), `{recipient}`, `{year}`, `{budget}` and `{wishlist}` (the "Link to Wishlist" link; a rules line with it is left out when there's no link). The message must contain `{recipient}`; the subject is one line of at most 150 characters. Typed text is escaped, never HTML. Texts left out of a request get the defaults, which are what the app sent before they became editable (`GET /api/santa/defaults`).
 
+Before the draw, addresses are checked twice. Saving a year refuses a domain that looks like a typo of a big provider's or takes no email. **Check addresses** then sends everyone a short notice with no names in it; an address that doesn't exist bounces it to the sending account, whose inbox the app reads (`POST /api/santa/bounces/scan`). A bounced address shows with the server's answer, and Draw & send refuses until it's fixed.
+
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/api/santa/defaults` | The default email texts (`subject`, `message`, `rules`, `meme_url`) a first year starts with |
 | POST | `/api/santa/preview` | Render one letter exactly as it would be sent, from unsaved texts: `year`, `budget`, `wishlist_url`, the four texts, `giver_name`, `giver_email`, `recipient_name`. Returns `from`, `to`, `subject`, `html`, `text`. Nothing is drawn, saved or sent |
-| GET | `/api/santa/events` | Every year, newest first, with participants (`emailed_at` each), its email texts and `my_recipient` |
-| POST | `/api/santa/events` | Create a draft year: `year`, `budget` (€), `wishlist_url` (optional, http/https), the email texts (optional, see above), `participants` (3–30, `name` + `email`, emails unique). `409` when the year exists |
+| GET | `/api/santa/events` | Every year, newest first, with participants (`emailed_at` and the address check: `address_status` `unchecked`/`pending`/`ok`/`bounced`, `address_checked_at`, `address_bounce`), its email texts and `my_recipient` |
+| POST | `/api/santa/events` | Create a draft year: `year`, `budget` (€), `wishlist_url` (optional, http/https), the email texts (optional, see above), `participants` (3–30, `name` + `email`, emails unique). `400` for a domain that looks like a typo of a big provider's (`gmial.com`) or takes no email (`gmail.con`); the same on edit. `409` when the year exists |
 | POST | `/api/santa/events/record` | Record a past draw: as above, plus each participant's `gives_to` (an email). Everyone gives and receives exactly once |
 | PUT | `/api/santa/events/:id` | Edit a draft year, email texts included (`409` once sent or recorded, so a resend matches what everyone got) |
 | DELETE | `/api/santa/events/:id` | Delete a year (any status) |
 | GET | `/api/santa/organizers` | Who a test send can go to: each organizer's `email` and `name` (their account's name, or the email without an account) |
 | POST | `/api/santa/events/:id/test-send` | Dry run: a throwaway draw, every letter emailed with a `[TEST]` subject to one organizer, `to` (optional; default the caller). Anyone else is a `400`, so a made-up pair never reaches a participant. Last year's pairs can come up, so test sends can't reveal last year's draw. Nothing is saved |
-| POST | `/api/santa/events/:id/send` | Draw, lock and email everyone. Returns the year and `failed` (names whose email didn't go out). `409` when no draw avoids last year's pairs, `502` (nothing drawn) when the email login fails |
+| POST | `/api/santa/events/:id/check-addresses` | Email each participant of a draft whose address is unchecked or bounced a short notice with no names ("You're in Secret Santa <year>"). An address that doesn't exist bounces it. Returns the year, `sent` and `failed` |
+| POST | `/api/santa/bounces/scan` | Read the sending account's inbox (IMAP, read-only) for bounces to checks still waiting and record them. Returns `read` (false when nothing waited) and `bounced` |
+| POST | `/api/santa/events/:id/send` | Draw, lock and email everyone. Returns the year and `failed` (names whose email didn't go out). `409` when no draw avoids last year's pairs or an address bounced, `502` (nothing drawn) when the email login fails |
 | POST | `/api/santa/events/:id/participants/:participantId/resend` | Email one participant of a sent year again, same receiver |
 
 ### Access Control (Protected, Founder Only)
@@ -448,9 +453,12 @@ Max 14 MB (413 if larger), to keep server memory bounded. JPEG, PNG, WEBP or GIF
 │   ├── social.go          # Employee social insurance, Midijob, Werkstudent
 │   ├── calc.go            # Calculate(Input) → Result
 │   └── testdata/          # The BMF's official check tables, used as test reference
-├── santa/                 # Secret Santa: the draw, the email, organizer check (see santa/santa_readme.md)
+├── santa/                 # Secret Santa: the draw, the email, address checks, organizer check (see santa/santa_readme.md)
 │   ├── draw.go            # One random circle, avoiding banned pairs
 │   ├── mail.go            # The letter (text + HTML) and the SMTP sender
+│   ├── notice.go          # The address check's short email (no names)
+│   ├── bounces.go         # Reads bounces from the inbox (IMAP)
+│   ├── domain.go          # Does a domain take email; typo look-alikes
 │   └── access.go          # IsOrganizer (SANTA_ORGANIZERS)
 ├── middleware/
 │   ├── auth.go            # JWT authentication

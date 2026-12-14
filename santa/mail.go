@@ -171,8 +171,12 @@ type colored_char struct {
 
 // Title spells "SECRET SANTA <year>" with each word's letters alternating green and red
 func (l Letter) Title() [][]colored_char {
+	return title(l.Year)
+}
+
+func title(year int) [][]colored_char {
 	words := [][]colored_char{}
-	for _, word := range strings.Fields(fmt.Sprintf("SECRET SANTA %d", l.Year)) {
+	for _, word := range strings.Fields(fmt.Sprintf("SECRET SANTA %d", year)) {
 		chars := []colored_char{}
 		for i, r := range word {
 			color := "green"
@@ -246,9 +250,10 @@ func (l Letter) Render() (text, html_body string, err error) {
 	return t.String(), h.String(), nil
 }
 
-// Sender delivers one letter. Mailer is the real one; tests use a fake.
+// Sender delivers one letter, or one address-check notice. Mailer is the real one; tests use a fake.
 type Sender interface {
 	Send(to string, l Letter) error
+	SendNotice(to string, n Notice) error
 	From() string // the sending address
 	Check() error // logs in without sending, so a wrong password shows before anything is drawn
 }
@@ -320,7 +325,24 @@ func (m *Mailer) Check() error {
 }
 
 func (m *Mailer) Send(to string, l Letter) error {
-	msg, err := buildMessage(m.User, to, l)
+	text, html, err := l.Render()
+	if err != nil {
+		return err
+	}
+	return m.deliver(to, l.FullSubject(), text, html)
+}
+
+func (m *Mailer) SendNotice(to string, n Notice) error {
+	text, html, err := n.Render()
+	if err != nil {
+		return err
+	}
+	return m.deliver(to, n.Subject(), text, html)
+}
+
+// deliver sends one email with a plain-text and an HTML body
+func (m *Mailer) deliver(to, subject, text, html string) error {
+	msg, err := buildMessage(m.User, to, subject, text, html)
 	if err != nil {
 		return err
 	}
@@ -354,17 +376,13 @@ func FromHeader(address string) string {
 }
 
 // buildMessage makes a multipart/alternative email (plain text + HTML) from → to
-func buildMessage(from, to string, l Letter) ([]byte, error) {
+func buildMessage(from, to, subject, text, html string) ([]byte, error) {
 	to_addr, err := mail.ParseAddress(to)
 	if err != nil {
 		return nil, err
 	}
 	if strings.ContainsAny(from, "\r\n") {
 		return nil, errors.New("invalid sender")
-	}
-	text, html, err := l.Render()
-	if err != nil {
-		return nil, err
 	}
 
 	var body bytes.Buffer
@@ -395,7 +413,7 @@ func buildMessage(from, to string, l Letter) ([]byte, error) {
 	var msg bytes.Buffer
 	fmt.Fprintf(&msg, "From: %s\r\n", FromHeader(from))
 	fmt.Fprintf(&msg, "To: %s\r\n", (&mail.Address{Address: to_addr.Address}).String())
-	fmt.Fprintf(&msg, "Subject: %s\r\n", mime.QEncoding.Encode("utf-8", l.FullSubject()))
+	fmt.Fprintf(&msg, "Subject: %s\r\n", mime.QEncoding.Encode("utf-8", strings.Join(strings.Fields(subject), " ")))
 	fmt.Fprintf(&msg, "Date: %s\r\n", time.Now().Format(time.RFC1123Z))
 	fmt.Fprintf(&msg, "MIME-Version: 1.0\r\n")
 	fmt.Fprintf(&msg, "Content-Type: multipart/alternative; boundary=%s\r\n", strconv.Quote(parts.Boundary()))

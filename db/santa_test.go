@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"gopherdebt/models"
 	"gopherdebt/santa"
@@ -160,5 +161,97 @@ func TestSantaDrawLocks(t *testing.T) {
 	}
 	if err := DeleteSantaEvent(d, event.ID); err != ErrNotFound {
 		t.Errorf("second delete: got %v, want ErrNotFound", err)
+	}
+}
+
+// Address checks: unchecked → pending → ok, or bounced (only by a bounce that came after the notice);
+// they follow the email across years, and an old check counts as none
+func TestSantaAddressChecks(t *testing.T) {
+	d := testDB(t)
+	organizer := testUser(t, d, 1)
+	event, err := CreateSantaEvent(d, organizer, &models.SantaEventRequest{Year: 2027, Budget: 30, Participants: santaPeople()}, SantaDraft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := func() map[string]string {
+		t.Helper()
+		e, err := GetSantaEvent(d, event.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, p := range e.Participants {
+			out[p.Name] = p.AddressStatus
+			if p.AddressStatus == SantaAddressBounced && p.AddressBounce == "" {
+				t.Errorf("%s bounced without a reason", p.Name)
+			}
+		}
+		return out
+	}
+	if s := status(); s["Evan"] != SantaAddressUnchecked {
+		t.Fatalf("before any check: %v", s)
+	}
+	if _, waiting, err := SantaBounceWindow(d, time.Now()); err != nil || waiting {
+		t.Fatalf("window with no checks: %v %v", waiting, err)
+	}
+
+	checked := time.Now().Add(-5 * time.Minute)
+	for _, email := range []string{"EVAN@example.com", "katya@example.com", "marisha@example.com"} {
+		if err := MarkSantaAddressChecked(d, email, checked); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Julia was checked long ago: that counts as never
+	if err := MarkSantaAddressChecked(d, "julia@example.com", time.Now().Add(-santa.CheckValidFor-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if s := status(); s["Evan"] != SantaAddressPending || s["Julia"] != SantaAddressUnchecked || s["Basant"] != SantaAddressUnchecked {
+		t.Fatalf("after the notices: %v", s)
+	}
+	since, waiting, err := SantaBounceWindow(d, time.Now())
+	if err != nil || !waiting || since.Sub(checked).Abs() > time.Second {
+		t.Fatalf("window = %v %v %v, want %v", since, waiting, err, checked)
+	}
+
+	// Read too early: nothing bounced yet, but CheckWait hasn't passed, so still pending
+	if _, err := ApplySantaBounces(d, nil, checked.Add(santa.CheckWait/2)); err != nil {
+		t.Fatal(err)
+	}
+	if s := status(); s["Evan"] != SantaAddressPending {
+		t.Fatalf("read before CheckWait: %v", s)
+	}
+
+	bounced, err := ApplySantaBounces(d, []santa.Bounce{
+		{Email: "katya@example.com", At: checked.Add(10 * time.Second), Reason: "550 5.1.1 no such user"},
+		{Email: "marisha@example.com", At: checked.Add(-time.Hour), Reason: "an old bounce, from before the check"},
+		{Email: "stranger@example.com", At: checked.Add(time.Second), Reason: "not a participant"},
+	}, time.Now())
+	if err != nil || bounced != 1 {
+		t.Fatalf("bounced = %d (%v), want 1", bounced, err)
+	}
+	if s := status(); s["Evan"] != SantaAddressOK || s["Katya"] != SantaAddressBounced || s["Marisha"] != SantaAddressOK {
+		t.Fatalf("after the read: %v", s)
+	}
+	if _, waiting, _ := SantaBounceWindow(d, time.Now()); waiting {
+		t.Error("window still open after everything was read")
+	}
+
+	// Checking a bounced address again starts over
+	if err := MarkSantaAddressChecked(d, "katya@example.com", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if s := status(); s["Katya"] != SantaAddressPending {
+		t.Errorf("re-checked: %v", s)
+	}
+
+	// The check follows the email into another year
+	next, err := CreateSantaEvent(d, organizer, &models.SantaEventRequest{Year: 2028, Budget: 30, Participants: santaPeople()}, SantaDraft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range next.Participants {
+		if p.Name == "Evan" && p.AddressStatus != SantaAddressOK {
+			t.Errorf("Evan in 2028: %s, want ok", p.AddressStatus)
+		}
 	}
 }

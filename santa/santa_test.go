@@ -267,7 +267,12 @@ func TestCheckContent(t *testing.T) {
 }
 
 func TestBuildMessage(t *testing.T) {
-	raw, err := buildMessage("santa@example.com", "Marisha <marisha@example.com>", defaultLetter(Letter{Year: 2027, GiverName: "Marisha", ReceiverName: "Katya", Budget: 30}))
+	l := defaultLetter(Letter{Year: 2027, GiverName: "Marisha", ReceiverName: "Katya", Budget: 30})
+	text, html, err := l.Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := buildMessage("santa@example.com", "Marisha <marisha@example.com>", l.FullSubject(), text, html)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,10 +304,10 @@ func TestBuildMessage(t *testing.T) {
 		t.Errorf("parts = %v, want text/plain then text/html", types)
 	}
 
-	if _, err := buildMessage("santa@example.com", "not an email", Letter{}); err == nil {
+	if _, err := buildMessage("santa@example.com", "not an email", "Hi", "", ""); err == nil {
 		t.Error("bad recipient accepted")
 	}
-	if _, err := buildMessage("santa@example.com\r\nBcc: x@example.com", "a@example.com", Letter{}); err == nil {
+	if _, err := buildMessage("santa@example.com\r\nBcc: x@example.com", "a@example.com", "Hi", "", ""); err == nil {
 		t.Error("header injection in sender accepted")
 	}
 }

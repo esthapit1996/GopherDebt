@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -159,9 +160,10 @@ func TestSantaPreview(t *testing.T) {
 
 type nullSender struct{}
 
-func (nullSender) Send(string, santa.Letter) error { return nil }
-func (nullSender) From() string                    { return "santa@example.com" }
-func (nullSender) Check() error                    { return nil }
+func (nullSender) Send(string, santa.Letter) error       { return nil }
+func (nullSender) SendNotice(string, santa.Notice) error { return nil }
+func (nullSender) From() string                          { return "santa@example.com" }
+func (nullSender) Check() error                          { return nil }
 
 // wrongPassword can't log in, like a Gmail app password that was rotated but not updated on Fly
 type wrongPassword struct{ nullSender }
@@ -175,7 +177,8 @@ func TestSantaSendNeedsMailLogin(t *testing.T) {
 	r.POST("/events/:id/send", h.Send)
 	r.POST("/events/:id/test-send", h.TestSend)
 	r.POST("/events/:id/participants/:participantId/resend", h.Resend)
-	for _, path := range []string{"/events/1/send", "/events/1/test-send", "/events/1/participants/1/resend"} {
+	r.POST("/events/:id/check-addresses", h.CheckAddresses)
+	for _, path := range []string{"/events/1/send", "/events/1/test-send", "/events/1/participants/1/resend", "/events/1/check-addresses"} {
 		if w := santaPost(r, path, ""); w.Code != http.StatusBadGateway {
 			t.Errorf("%s: got %d, want 502", path, w.Code)
 		}
@@ -191,5 +194,55 @@ func TestSantaTestSendOnlyToOrganizers(t *testing.T) {
 		if w := santaPost(r, "/events/1/test-send", body); w.Code != http.StatusBadRequest {
 			t.Errorf("%s: got %d, want 400", body, w.Code)
 		}
+	}
+}
+
+// A domain that takes no email is refused before anything is saved; each domain is looked up once,
+// and a lookup that can't tell lets the address through
+func TestSantaMailDomains(t *testing.T) {
+	lookups := map[string]int{}
+	h := &SantaHandler{MailDomain: func(_ context.Context, domain string) (bool, error) {
+		lookups[domain]++
+		if domain == "flaky.example" {
+			return false, errors.New("i/o timeout")
+		}
+		return domain != "gmial.con", nil
+	}}
+	r := gin.New()
+	r.POST("/events", h.CreateEvent)
+	r.PUT("/events/:id", h.UpdateEvent)
+	people := `[{"name":"Evan","email":"evan@example.com"},{"name":"Katya","email":"katya@example.com"},
+		{"name":"Flaky","email":"f@flaky.example"},{"name":"Marisha","email":"marisha@gmial.con"}]`
+	for _, method := range []string{"POST", "PUT"} {
+		w := httptest.NewRecorder()
+		req, _ := http.NewRequest(method, map[string]string{"POST": "/events", "PUT": "/events/1"}[method], strings.NewReader(santaBody(people, "")))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "Marisha") || !strings.Contains(w.Body.String(), "gmial.con") {
+			t.Errorf("%s: got %d %s, want 400 naming Marisha and gmial.con", method, w.Code, w.Body)
+		}
+	}
+	if lookups["example.com"] != 2 || lookups["flaky.example"] != 2 {
+		t.Errorf("lookups = %v, want each domain once per request", lookups)
+	}
+}
+
+// Without email set up the inbox can't be read
+func TestSantaScanNeedsInbox(t *testing.T) {
+	r := gin.New()
+	r.POST("/bounces/scan", (&SantaHandler{}).ScanBounces)
+	if w := santaPost(r, "/bounces/scan", ""); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("got %d, want 503", w.Code)
+	}
+}
+
+// A big provider's look-alike is refused even when it exists, with the likely meant domain
+func TestSantaTypoDomain(t *testing.T) {
+	r := gin.New()
+	r.POST("/events", (&SantaHandler{}).CreateEvent)
+	people := `[{"name":"Evan","email":"evan@example.com"},{"name":"Katya","email":"katya@example.com"},{"name":"Amr","email":"amr@gmial.com"}]`
+	w := santaPost(r, "/events", santaBody(people, ""))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "did you mean gmail.com?") {
+		t.Errorf("got %d %s", w.Code, w.Body)
 	}
 }

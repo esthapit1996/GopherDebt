@@ -407,6 +407,11 @@ type SantaParticipant struct {
 	Name      string     `json:"name"`
 	Email     string     `json:"email"`
 	EmailedAt *time.Time `json:"emailed_at"`
+	// The address check ("Check addresses"), kept by email across years. AddressStatus: unchecked,
+	// pending (notice sent, no bounce read yet), ok (no bounce came back) or bounced.
+	AddressStatus    string     `json:"address_status"`
+	AddressCheckedAt *time.Time `json:"address_checked_at"`
+	AddressBounce    string     `json:"address_bounce,omitempty"`
 	// Who they give to never leaves the server: the organizers take part too
 	ReceiverID *int `json:"-"`
 }
@@ -436,6 +441,14 @@ type SantaOrganizer struct {
 // SantaTestSendRequest picks who gets the test letters (an organizer); empty means the caller
 type SantaTestSendRequest struct {
 	To string `json:"to"`
+}
+
+// SantaCheckResult is the year after "Check addresses": how many notices went out, and the names
+// whose notice didn't
+type SantaCheckResult struct {
+	Event  *SantaEvent `json:"event"`
+	Sent   int         `json:"sent"`
+	Failed []string    `json:"failed"`
 }
 
 // SantaSendResult is the year after sending, plus the names whose email didn't go out
