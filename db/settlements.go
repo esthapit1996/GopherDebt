@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"math"
 	"sort"
+	"time"
 
 	"gopherdebt/models"
 )
@@ -316,14 +317,25 @@ func GetDebtOverview(d *sql.DB, userID int) ([]DebtOverviewItem, error) {
 
 // DebtDetailItem is what the user owes or is owed by another user in one group
 type DebtDetailItem struct {
-	Type      string  `json:"type"` // always "group"
-	GroupID   int     `json:"group_id"`
-	GroupName string  `json:"group_name"`
-	Amount    float64 `json:"amount"` // Positive = they owe you, Negative = you owe them
+	Type      string        `json:"type"` // always "group"
+	GroupID   int           `json:"group_id"`
+	GroupName string        `json:"group_name"`
+	Amount    float64       `json:"amount"`   // Positive = they owe you, Negative = you owe them
+	Expenses  []DebtExpense `json:"expenses"` // open expenses between the two users in this group, newest first
+}
+
+// DebtExpense is one expense between two users with a share still not paid back
+type DebtExpense struct {
+	ExpenseID   int       `json:"expense_id"`
+	Description string    `json:"description"`
+	Amount      float64   `json:"amount"` // what is left of the share. Positive = they owe you, Negative = you owe them
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 // GetDebtDetails splits the debt between the user and another user by group. The amounts are the
-// groups' simplified balances, so they add up to the overview row and match each group page.
+// groups' simplified balances, so they add up to the overview row and match each group page. Each group
+// also lists the open expenses between the two. Those add up to the group amount unless the group's
+// simplification routes debts through other members.
 func GetDebtDetails(d *sql.DB, userID, otherUserID int) ([]DebtDetailItem, error) {
 	debts, err := userGroupDebts(d, userID)
 	if err != nil {
@@ -332,16 +344,63 @@ func GetDebtDetails(d *sql.DB, userID, otherUserID int) ([]DebtDetailItem, error
 
 	items := []DebtDetailItem{} // never nil: an empty list is [] in the API, not null
 	for _, debt := range debts {
-		if debt.other.ID == otherUserID {
-			items = append(items, DebtDetailItem{
-				Type:      "group",
-				GroupID:   debt.group.ID,
-				GroupName: debt.group.Name,
-				Amount:    cents(debt.amount),
-			})
+		if debt.other.ID != otherUserID {
+			continue
 		}
+		expenses, err := openExpensesBetween(d, debt.group.ID, userID, otherUserID)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, DebtDetailItem{
+			Type:      "group",
+			GroupID:   debt.group.ID,
+			GroupName: debt.group.Name,
+			Amount:    cents(debt.amount),
+			Expenses:  expenses,
+		})
 	}
 	return items, nil
+}
+
+// openExpensesBetween lists a group's expenses where one of the two users paid and the other has a
+// share, with what is left of that share after their payments for it; fully paid ones are left out
+func openExpensesBetween(d *sql.DB, groupID, userID, otherUserID int) ([]DebtExpense, error) {
+	return retry("openExpensesBetween", func() ([]DebtExpense, error) {
+		rows, err := d.Query(
+			`SELECT e.id, e.description, e.created_at, e.paid_by,
+			        es.amount - COALESCE((SELECT SUM(ep.amount) FROM expense_payments ep
+			                              WHERE ep.expense_id = e.id AND ep.paid_by = es.user_id), 0)
+			 FROM expenses e
+			 INNER JOIN expense_splits es ON e.id = es.expense_id
+			 WHERE e.group_id = $1
+			   AND ((e.paid_by = $2 AND es.user_id = $3) OR (e.paid_by = $3 AND es.user_id = $2))
+			 ORDER BY e.created_at DESC, e.id DESC`,
+			groupID, userID, otherUserID,
+		)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+
+		expenses := []DebtExpense{} // never nil: an empty list is [] in the API, not null
+		for rows.Next() {
+			var e DebtExpense
+			var paid_by int
+			var remaining float64
+			if err := rows.Scan(&e.ExpenseID, &e.Description, &e.CreatedAt, &paid_by, &remaining); err != nil {
+				return nil, err
+			}
+			if remaining <= 0.01 {
+				continue
+			}
+			e.Amount = cents(remaining)
+			if paid_by != userID {
+				e.Amount = -e.Amount
+			}
+			expenses = append(expenses, e)
+		}
+		return expenses, rows.Err()
+	})
 }
 
 // PaymentHistoryItem represents a payment in the user's history
