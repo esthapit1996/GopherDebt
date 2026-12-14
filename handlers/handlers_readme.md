@@ -139,8 +139,8 @@ Debt overview and payment history live on `UserHandler` (users.go):
 
 | Method | Endpoint | Function | Description |
 |--------|----------|----------|-------------|
-| GET | `/api/debt-overview` | `GetDebtOverview` | User's net debts across ALL groups |
-| GET | `/api/debt-overview/:userId` | `GetDebtDetails` | Breakdown of debts with one user |
+| GET | `/api/debt-overview` | `GetDebtOverview` | User's debts across ALL groups, summed from each group's balances |
+| GET | `/api/debt-overview/:userId` | `GetDebtDetails` | Debts with one user, per group |
 | GET | `/api/payment-history` | `GetPaymentHistory` | User's payment history (entries after their last clear) |
 | DELETE | `/api/payment-history` | `ClearPaymentHistory` | Hides the user's history up to now, for that user only; deletes nothing, so balances and the other party's history are unchanged |
 

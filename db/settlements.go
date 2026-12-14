@@ -2,8 +2,8 @@ package db
 
 import (
 	"database/sql"
+	"math"
 	"sort"
-	"time"
 
 	"gopherdebt/models"
 )
@@ -238,285 +238,110 @@ type DebtOverviewItem struct {
 	Amount float64      `json:"amount"` // Positive = they owe you, Negative = you owe them
 }
 
-// GetDebtOverview calculates how much each user owes/is owed by the current user across all groups.
-// Uses 4 batch queries regardless of group count (was 4N+1 with per-group loops).
+// groupDebt is one entry of a group's simplified "who pays whom" (CalculateGroupBalances) that
+// involves the user
+type groupDebt struct {
+	group  models.Group
+	other  *models.User
+	amount float64 // Positive = they owe the user, negative = the user owes them
+}
+
+// userGroupDebts returns, for each of the user's groups, the entries of that group's balances that
+// involve the user. The dashboard is built from these, so it always shows what the group pages show.
+func userGroupDebts(d *sql.DB, userID int) ([]groupDebt, error) {
+	groups, err := GetUserGroups(d, userID)
+	if err != nil {
+		return nil, err
+	}
+	debts := []groupDebt{}
+	for _, group := range groups {
+		balances, err := CalculateGroupBalances(d, group.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range balances {
+			if b.FromUser == nil || b.ToUser == nil {
+				continue
+			}
+			if b.ToUser.ID == userID {
+				debts = append(debts, groupDebt{group, b.FromUser, b.Amount})
+			} else if b.FromUser.ID == userID {
+				debts = append(debts, groupDebt{group, b.ToUser, -b.Amount})
+			}
+		}
+	}
+	return debts, nil
+}
+
+// cents rounds a sum of amounts to whole cents
+func cents(amount float64) float64 {
+	return math.Round(amount*100) / 100
+}
+
+// GetDebtOverview sums, per other user, what the user owes or is owed across all their groups. Each
+// group counts with its simplified balances, so the dashboard and the group pages agree.
 func GetDebtOverview(d *sql.DB, userID int) ([]DebtOverviewItem, error) {
-	return retry("GetDebtOverview", func() ([]DebtOverviewItem, error) {
-		// Subquery reused in all 4 queries below
-		groupSub := `SELECT group_id FROM group_members WHERE user_id = $1`
+	debts, err := userGroupDebts(d, userID)
+	if err != nil {
+		return nil, err
+	}
 
-		// 1. Batch-fetch all distinct users across user's groups
-		userMap := make(map[int]*models.User)
-		userRows, err := d.Query(
-			`SELECT DISTINCT u.id, u.email, u.name, COALESCE(u.avatar, ''),
-			        COALESCE(u.theme_preference, 'darkknight'), COALESCE(u.language, 'en'),
-			        u.created_at, u.updated_at
-			 FROM users u
-			 INNER JOIN group_members gm ON u.id = gm.user_id
-			 WHERE gm.group_id IN (`+groupSub+`) AND u.id != $1`,
-			userID,
-		)
-		if err != nil {
-			return nil, err
+	totals := map[int]*DebtOverviewItem{}
+	for _, debt := range debts {
+		item := totals[debt.other.ID]
+		if item == nil {
+			item = &DebtOverviewItem{User: debt.other}
+			totals[debt.other.ID] = item
 		}
-		func() {
-			defer userRows.Close()
-			for userRows.Next() {
-				var u models.User
-				if err := userRows.Scan(&u.ID, &u.Email, &u.Name, &u.Avatar,
-					&u.ThemePreference, &u.Language, &u.CreatedAt, &u.UpdatedAt); err != nil {
-					continue
-				}
-				user := u
-				userMap[user.ID] = &user
-			}
-		}()
+		item.Amount += debt.amount
+	}
 
-		// 2. Batch expense splits across all groups
-		userBalances := make(map[int]float64)
-		splitRows, err := d.Query(
-			`SELECT e.paid_by, es.user_id, es.amount
-			 FROM expenses e
-			 INNER JOIN expense_splits es ON e.id = es.expense_id
-			 WHERE e.group_id IN (`+groupSub+`)`,
-			userID,
-		)
-		if err != nil {
-			return nil, err
+	result := []DebtOverviewItem{} // never nil: an empty list is [] in the API, not null
+	for _, item := range totals {
+		item.Amount = cents(item.Amount)
+		if math.Abs(item.Amount) >= 0.01 {
+			result = append(result, *item)
 		}
-		func() {
-			defer splitRows.Close()
-			for splitRows.Next() {
-				var paidBy, splitUser int
-				var amount float64
-				if err := splitRows.Scan(&paidBy, &splitUser, &amount); err != nil {
-					continue
-				}
-				if paidBy == userID && splitUser != userID {
-					userBalances[splitUser] += amount
-				}
-				if paidBy != userID && splitUser == userID {
-					userBalances[paidBy] -= amount
-				}
-			}
-		}()
-
-		// 3. Batch settlements across all groups
-		settleRows, err := d.Query(
-			`SELECT paid_by, paid_to, amount
-			 FROM settlements
-			 WHERE group_id IN (`+groupSub+`)`,
-			userID,
-		)
-		if err != nil {
-			return nil, err
+	}
+	// Largest amount first, then by user, so the list has the same order on every request
+	sort.Slice(result, func(i, j int) bool {
+		a, b := math.Abs(result[i].Amount), math.Abs(result[j].Amount)
+		if a != b {
+			return a > b
 		}
-		func() {
-			defer settleRows.Close()
-			for settleRows.Next() {
-				var paidBy, paidTo int
-				var amount float64
-				if err := settleRows.Scan(&paidBy, &paidTo, &amount); err != nil {
-					continue
-				}
-				if paidBy == userID && paidTo != userID {
-					userBalances[paidTo] += amount
-				}
-				if paidBy != userID && paidTo == userID {
-					userBalances[paidBy] -= amount
-				}
-			}
-		}()
-
-		// 4. Batch expense payments across all groups
-		paymentRows, err := d.Query(
-			`SELECT ep.paid_by, e.paid_by AS expense_payer, ep.amount
-			 FROM expense_payments ep
-			 INNER JOIN expenses e ON ep.expense_id = e.id
-			 WHERE e.group_id IN (`+groupSub+`)`,
-			userID,
-		)
-		if err != nil {
-			return nil, err
-		}
-		func() {
-			defer paymentRows.Close()
-			for paymentRows.Next() {
-				var paidBy, expensePayer int
-				var amount float64
-				if err := paymentRows.Scan(&paidBy, &expensePayer, &amount); err != nil {
-					continue
-				}
-				if paidBy == userID && expensePayer != userID {
-					userBalances[expensePayer] += amount
-				}
-				if paidBy != userID && expensePayer == userID {
-					userBalances[paidBy] -= amount
-				}
-			}
-		}()
-
-		// Convert to DebtOverviewItem slice, only include non-zero balances
-		result := []DebtOverviewItem{} // never nil: an empty list is [] in the API, not null
-		for uid, balance := range userBalances {
-			if balance > 0.01 || balance < -0.01 {
-				if userMap[uid] == nil {
-					// Fallback for users who left groups but have financial history
-					user, err := GetUserByID(d, uid)
-					if err == nil && user != nil {
-						userMap[uid] = user
-					}
-				}
-				if userMap[uid] != nil {
-					result = append(result, DebtOverviewItem{
-						User:   userMap[uid],
-						Amount: balance,
-					})
-				}
-			}
-		}
-
-		return result, nil
+		return result[i].User.ID < result[j].User.ID
 	})
+	return result, nil
 }
 
-// DebtDetailItem represents a single expense/settlement contributing to a debt between two users
+// DebtDetailItem is what the user owes or is owed by another user in one group
 type DebtDetailItem struct {
-	Type        string    `json:"type"` // "expense", "settlement", "settled"
-	GroupID     int       `json:"group_id"`
-	GroupName   string    `json:"group_name"`
-	ExpenseID   int       `json:"expense_id,omitempty"`
-	Description string    `json:"description"`
-	Amount      float64   `json:"amount"` // Positive = they owe you, Negative = you owe them
-	CreatedAt   time.Time `json:"created_at"`
+	Type      string  `json:"type"` // always "group"
+	GroupID   int     `json:"group_id"`
+	GroupName string  `json:"group_name"`
+	Amount    float64 `json:"amount"` // Positive = they owe you, Negative = you owe them
 }
 
-// GetDebtDetails returns a detailed breakdown of debts between the current user and another user
+// GetDebtDetails splits the debt between the user and another user by group. The amounts are the
+// groups' simplified balances, so they add up to the overview row and match each group page.
 func GetDebtDetails(d *sql.DB, userID, otherUserID int) ([]DebtDetailItem, error) {
-	return retry("GetDebtDetails", func() ([]DebtDetailItem, error) {
-		items := []DebtDetailItem{} // never nil: an empty list is [] in the API, not null
+	debts, err := userGroupDebts(d, userID)
+	if err != nil {
+		return nil, err
+	}
 
-		// Get all groups the user is a member of
-		groups, err := GetUserGroups(d, userID)
-		if err != nil {
-			return nil, err
+	items := []DebtDetailItem{} // never nil: an empty list is [] in the API, not null
+	for _, debt := range debts {
+		if debt.other.ID == otherUserID {
+			items = append(items, DebtDetailItem{
+				Type:      "group",
+				GroupID:   debt.group.ID,
+				GroupName: debt.group.Name,
+				Amount:    cents(debt.amount),
+			})
 		}
-
-		for _, group := range groups {
-			// Expenses with payment totals: show net amount or "Settled"
-			rows, err := d.Query(
-				`SELECT e.id, e.description, es.amount, e.created_at, e.paid_by,
-					COALESCE((SELECT SUM(ep.amount) FROM expense_payments ep WHERE ep.expense_id = e.id
-						AND ((ep.paid_by = $3 AND e.paid_by = $2) OR (ep.paid_by = $2 AND e.paid_by = $3))), 0) as total_paid
-				FROM expenses e
-				INNER JOIN expense_splits es ON e.id = es.expense_id
-				WHERE e.group_id = $1
-				AND (
-					(e.paid_by = $2 AND es.user_id = $3)
-					OR (e.paid_by = $3 AND es.user_id = $2)
-				)`,
-				group.ID, userID, otherUserID,
-			)
-			if err != nil {
-				return nil, err
-			}
-
-			func() {
-				defer rows.Close()
-				for rows.Next() {
-					var desc string
-					var expenseID int
-					var splitAmount, totalPaid float64
-					var createdAt time.Time
-					var paidBy int
-					if err := rows.Scan(&expenseID, &desc, &splitAmount, &createdAt, &paidBy, &totalPaid); err != nil {
-						continue
-					}
-
-					// Check if this expense is fully settled
-					if totalPaid >= splitAmount-0.01 {
-						items = append(items, DebtDetailItem{
-							Type:        "settled",
-							GroupID:     group.ID,
-							GroupName:   group.Name,
-							ExpenseID:   expenseID,
-							Description: desc,
-							Amount:      0,
-							CreatedAt:   createdAt,
-						})
-						continue
-					}
-
-					remaining := splitAmount - totalPaid
-					if paidBy == userID {
-						items = append(items, DebtDetailItem{
-							Type:        "expense",
-							GroupID:     group.ID,
-							GroupName:   group.Name,
-							ExpenseID:   expenseID,
-							Description: desc,
-							Amount:      remaining,
-							CreatedAt:   createdAt,
-						})
-					} else {
-						items = append(items, DebtDetailItem{
-							Type:        "expense",
-							GroupID:     group.ID,
-							GroupName:   group.Name,
-							ExpenseID:   expenseID,
-							Description: desc,
-							Amount:      -remaining,
-							CreatedAt:   createdAt,
-						})
-					}
-				}
-			}()
-
-			// Settlements between the two users (these are standalone, not tied to expenses)
-			settlementRows, err := d.Query(
-				`SELECT amount, created_at, paid_by
-				FROM settlements
-				WHERE group_id = $1
-				AND ((paid_by = $2 AND paid_to = $3) OR (paid_by = $3 AND paid_to = $2))`,
-				group.ID, userID, otherUserID,
-			)
-			if err != nil {
-				return nil, err
-			}
-			func() {
-				defer settlementRows.Close()
-				for settlementRows.Next() {
-					var amount float64
-					var createdAt time.Time
-					var paidBy int
-					if err := settlementRows.Scan(&amount, &createdAt, &paidBy); err != nil {
-						continue
-					}
-					if paidBy == userID {
-						items = append(items, DebtDetailItem{
-							Type:        "settlement",
-							GroupID:     group.ID,
-							GroupName:   group.Name,
-							Description: "Settlement",
-							Amount:      amount,
-							CreatedAt:   createdAt,
-						})
-					} else {
-						items = append(items, DebtDetailItem{
-							Type:        "settlement",
-							GroupID:     group.ID,
-							GroupName:   group.Name,
-							Description: "Settlement",
-							Amount:      -amount,
-							CreatedAt:   createdAt,
-						})
-					}
-				}
-			}()
-		}
-
-		return items, nil
-	})
+	}
+	return items, nil
 }
 
 // PaymentHistoryItem represents a payment in the user's history
