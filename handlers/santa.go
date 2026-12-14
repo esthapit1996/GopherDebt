@@ -268,12 +268,17 @@ func (h *SantaHandler) DeleteEvent(c *gin.Context) {
 	c.JSON(http.StatusOK, models.APIResponse{Success: true, Message: "Secret Santa year deleted"})
 }
 
-// draw makes a draw for the year that avoids last year's pairs: giver participant ID → receiver ID
-func (h *SantaHandler) draw(c *gin.Context, event *models.SantaEvent) (map[int]int, bool) {
-	last_year, err := db.GetSantaLastYearPairs(h.DB, event.Year)
-	if err != nil {
-		santaDBFail(c, "GetSantaLastYearPairs", event.ID, err)
-		return nil, false
+// draw makes a draw for the year: giver participant ID → receiver ID. With avoid_last_year set (the
+// real draw) it avoids last year's pairs. A test draw mustn't: which names never come up in many
+// test draws would give last year's real draw away.
+func (h *SantaHandler) draw(c *gin.Context, event *models.SantaEvent, avoid_last_year bool) (map[int]int, bool) {
+	last_year := []db.SantaEmailPair{}
+	if avoid_last_year {
+		var err error
+		if last_year, err = db.GetSantaLastYearPairs(h.DB, event.Year); err != nil {
+			santaDBFail(c, "GetSantaLastYearPairs", event.ID, err)
+			return nil, false
+		}
 	}
 	index := map[string]int{}
 	for i, p := range event.Participants {
@@ -369,9 +374,16 @@ func (h *SantaHandler) Preview(c *gin.Context) {
 	}})
 }
 
+// mailerReady makes sure email can go out, logging in first: a year is only drawn and locked once
+// the password is known to work
 func (h *SantaHandler) mailerReady(c *gin.Context) bool {
 	if h.Mailer == nil {
 		santaFail(c, http.StatusServiceUnavailable, "Email isn't set up on the server (SANTA_SMTP_USER / SANTA_SMTP_PASSWORD)")
+		return false
+	}
+	if err := h.Mailer.Check(); err != nil {
+		log.Printf("ERROR Santa mail login: %v", err)
+		santaFail(c, http.StatusBadGateway, "Couldn't log in to the email account, so nothing was drawn or sent. Check SANTA_SMTP_PASSWORD")
 		return false
 	}
 	return true
@@ -395,8 +407,8 @@ func (h *SantaHandler) GetOrganizers(c *gin.Context) {
 	c.JSON(http.StatusOK, models.APIResponse{Success: true, Data: organizers})
 }
 
-// TestSend makes a throwaway draw and emails every letter to one organizer (the caller unless "to"
-// names another), marked as a test. Nothing is saved, so the real draw stays secret. Only organizers
+// TestSend makes a throwaway draw (last year's pairs allowed) and emails every letter to one
+// organizer (the caller unless "to" names another), marked as a test. Nothing is saved, so the real draw stays secret. Only organizers
 // can receive test letters, so a made-up pair never reaches another participant.
 func (h *SantaHandler) TestSend(c *gin.Context) {
 	if !h.mailerReady(c) {
@@ -425,7 +437,7 @@ func (h *SantaHandler) TestSend(c *gin.Context) {
 		santaFail(c, http.StatusConflict, "This year is already drawn")
 		return
 	}
-	draw, ok := h.draw(c, event)
+	draw, ok := h.draw(c, event, false)
 	if !ok {
 		return
 	}
@@ -461,7 +473,7 @@ func (h *SantaHandler) Send(c *gin.Context) {
 		santaFail(c, http.StatusConflict, "This year is already drawn")
 		return
 	}
-	draw, ok := h.draw(c, event)
+	draw, ok := h.draw(c, event, true)
 	if !ok {
 		return
 	}

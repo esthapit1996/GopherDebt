@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -160,6 +161,26 @@ type nullSender struct{}
 
 func (nullSender) Send(string, santa.Letter) error { return nil }
 func (nullSender) From() string                    { return "santa@example.com" }
+func (nullSender) Check() error                    { return nil }
+
+// wrongPassword can't log in, like a Gmail app password that was rotated but not updated on Fly
+type wrongPassword struct{ nullSender }
+
+func (wrongPassword) Check() error { return errors.New("535 Username and Password not accepted") }
+
+// A mail login that fails stops everything before the year is even loaded: nothing drawn, locked or sent
+func TestSantaSendNeedsMailLogin(t *testing.T) {
+	r := gin.New()
+	h := &SantaHandler{Mailer: wrongPassword{}}
+	r.POST("/events/:id/send", h.Send)
+	r.POST("/events/:id/test-send", h.TestSend)
+	r.POST("/events/:id/participants/:participantId/resend", h.Resend)
+	for _, path := range []string{"/events/1/send", "/events/1/test-send", "/events/1/participants/1/resend"} {
+		if w := santaPost(r, path, ""); w.Code != http.StatusBadGateway {
+			t.Errorf("%s: got %d, want 502", path, w.Code)
+		}
+	}
+}
 
 // A test send can only go to an organizer; anyone else is refused before the year is even loaded
 func TestSantaTestSendOnlyToOrganizers(t *testing.T) {
