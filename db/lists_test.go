@@ -18,8 +18,6 @@ var internalNilLists = map[string]bool{
 	"db/users.go:group_ids":               true, // account deletion
 	"db/security.go:drops":                true, // RLS policy setup
 	"db/security.go:revokes":              true, // RLS policy setup
-	"db/settlements.go:creditors":         true, // debt simplification
-	"db/settlements.go:debtors":           true, // debt simplification
 	"handlers/expenses.go:splits":         true, // builds the split input of a request
 	"handlers/groups.go:changes":          true, // text for the activity log
 	"handlers/wish_lookup.go:h1s":         true, // page headings scraped for a product name
