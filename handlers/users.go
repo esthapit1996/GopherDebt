@@ -16,6 +16,7 @@ import (
 
 	"gopherdebt/db"
 	"gopherdebt/models"
+	"gopherdebt/santa"
 )
 
 type UserHandler struct {
@@ -124,6 +125,7 @@ func (h *UserHandler) Login(c *gin.Context) {
 		return
 	}
 
+	user.CanSecretSanta = santa.IsOrganizer(user.Email)
 	c.JSON(http.StatusOK, models.APIResponse{Success: true, Data: models.LoginResponse{Token: token, User: *user}})
 }
 
@@ -139,6 +141,7 @@ func (h *UserHandler) GetProfile(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, models.APIResponse{Success: false, Error: "Failed to load profile"})
 		return
 	}
+	user.CanSecretSanta = santa.IsOrganizer(user.Email)
 	c.JSON(http.StatusOK, models.APIResponse{Success: true, Data: user})
 }
 

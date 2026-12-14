@@ -42,6 +42,7 @@ GopherDebt/
 │   ├── wish_lists.go    # GoWish shared wish groups
 │   ├── gocrumbs.go      # GoCrumbs single profile (deprecated), expense + extra pay lines
 │   ├── gocrumbs_pages.go # GoCrumbs pages (15 per work type) + one-time copy of old profiles
+│   ├── santa.go         # Secret Santa years, participants, stored draw
 │   ├── access_control.go # Email whitelist/blacklist
 │   ├── retry.go         # Generic retry with backoff
 │   ├── migrations.go    # Schema creation
@@ -64,6 +65,7 @@ GopherDebt/
 │   ├── wish_lists.go    # GoWish shared group endpoints
 │   ├── gocrumbs.go      # GoCrumbs endpoints (calculate + deprecated single profile)
 │   ├── gocrumbs_pages.go # GoCrumbs page endpoints
+│   ├── santa.go         # Secret Santa endpoints (organizers only)
 │   ├── access_control.go # Whitelist/blacklist (founder only)
 │   └── receipt.go       # AI receipt scanning (OpenAI, key server-side)
 ├── gocrumbs/            # GoCrumbs engine (pure functions, no DB or HTTP)
@@ -73,6 +75,11 @@ GopherDebt/
 │   ├── lohnsteuer.go    # Port of the BMF Programmablaufplan
 │   ├── social.go        # Social insurance, Midijob, Werkstudent
 │   └── calc.go          # Calculate(Input) → Result
+├── santa/               # Secret Santa (pure, no DB or HTTP)
+│   ├── santa_readme.md  # 📖 Documentation
+│   ├── draw.go          # One random circle, avoiding last year's pairs
+│   ├── mail.go          # Letter (text + HTML) and SMTP sender
+│   └── access.go        # IsOrganizer (SANTA_ORGANIZERS)
 ├── middleware/          # Request processing
 │   ├── middleware_readme.md # 📖 Documentation
 │   ├── auth.go          # JWT authentication
@@ -261,6 +268,19 @@ Starts listening for HTTP requests.
 │ updated_at        │   columns, apart from the gross
 └───────────────────┘   fields of an employee
 
+┌──────────────────┐   ┌──────────────────────┐
+│ santa_events     │   │ santa_participants   │
+├──────────────────┤   ├──────────────────────┤
+│ id (PK)          │◄──│ event_id (FK,cascade)│
+│ year (unique)    │   │ id (PK)              │◄─┐
+│ budget           │   │ name, email          │  │ receiver_id: who they
+│ wishlist_url     │   │ receiver_id (FK)     │──┘ give to; never sent
+│ status           │   │ emailed_at           │    to the frontend
+│ created_by (FK)  │   │ position             │
+│ created_at       │   └──────────────────────┘
+│ sent_at          │   status: draft | sent | recorded
+└──────────────────┘   email unique per year (ignoring case)
+
 Deprecated: the three tables above hold the old single profile. Their data was copied once into
 the page tables below (flag in migration_flags) and the page code never writes them.
 
@@ -346,6 +366,7 @@ Each folder has its own detailed README:
 | [handlers/handlers_readme.md](handlers/handlers_readme.md) | All API endpoints |
 | [middleware/middleware_readme.md](middleware/middleware_readme.md) | Authentication middleware |
 | [models/models_readme.md](models/models_readme.md) | All data structures |
+| [santa/santa_readme.md](santa/santa_readme.md) | Secret Santa draw, email and access |
 
 ---
 

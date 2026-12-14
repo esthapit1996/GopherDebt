@@ -348,6 +348,31 @@ func RunMigrations(db *sql.DB) error {
 		// Each member's own order of their groups on the dashboard. NULL until they reorder, and
 		// for groups they join afterwards, which then show first (newest first among themselves).
 		`ALTER TABLE group_members ADD COLUMN IF NOT EXISTS sort_order INTEGER`,
+		// Secret Santa (organizers only): one row per year. Participants needn't have an account; the
+		// draw is stored as each participant's receiver_id and never sent to the frontend.
+		`CREATE TABLE IF NOT EXISTS santa_events (
+			id SERIAL PRIMARY KEY,
+			year INTEGER NOT NULL UNIQUE CHECK (year BETWEEN 2000 AND 2100),
+			budget INTEGER NOT NULL DEFAULT 30 CHECK (budget BETWEEN 1 AND 1000),
+			wishlist_url VARCHAR(500) NOT NULL DEFAULT '',
+			status VARCHAR(8) NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'sent', 'recorded')),
+			created_by INTEGER REFERENCES users(id),
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			sent_at TIMESTAMP
+		)`,
+		`ALTER TABLE santa_events ENABLE ROW LEVEL SECURITY`,
+		`CREATE TABLE IF NOT EXISTS santa_participants (
+			id SERIAL PRIMARY KEY,
+			event_id INTEGER NOT NULL REFERENCES santa_events(id) ON DELETE CASCADE,
+			name VARCHAR(40) NOT NULL CHECK (btrim(name) <> ''),
+			email VARCHAR(255) NOT NULL,
+			receiver_id INTEGER REFERENCES santa_participants(id) ON DELETE SET NULL,
+			emailed_at TIMESTAMP,
+			position INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_santa_participants_email ON santa_participants(event_id, lower(email))`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_santa_participants_receiver ON santa_participants(event_id, receiver_id)`,
+		`ALTER TABLE santa_participants ENABLE ROW LEVEL SECURITY`,
 	}
 
 	for i, migration := range migrations {

@@ -36,6 +36,7 @@ Handlers are the **HTTP endpoint controllers**. They receive requests from the f
 | `wish_lists.go` | GoWish shared wish groups | `/api/wish-lists/*` |
 | `gocrumbs.go` | GoCrumbs budget calculator (uses package `gocrumbs`) | `/api/gocrumbs/calculate`, `/api/gocrumbs` (deprecated) |
 | `gocrumbs_pages.go` | GoCrumbs pages: named budgets, 15 per work type | `/api/gocrumbs/pages` |
+| `santa.go` | Secret Santa (organizers only; uses package `santa`) | `/api/santa/*` |
 | `access_control.go` | Email whitelist/blacklist | `/api/whitelist/*`, `/api/blacklist/*` |
 | `receipt.go` | AI receipt scanning | `/api/receipt/scan` |
 | `handlers_test.go`, `stash_test.go`, `wish_test.go`, `wish_lists_test.go`, `gocrumbs_test.go`, `gocrumbs_pages_test.go`, `receipt_test.go` | Handler tests | — |
@@ -434,6 +435,39 @@ Named GoCrumbs budgets (e.g. one per month). Methods on `GoCrumbsHandler`.
 
 - `bindGoCrumbsPage` binds `models.GoCrumbsPageRequest` (the profile fields plus `name`), trims the name and rejects a blank one, then runs the same `cleanGoCrumbs` and `calculateGoCrumbs` checks as a profile.
 - `goCrumbsPageFail` maps the db errors: `ErrNotFound` → `404` (also for another user's page, so IDs can't be probed), `ErrDuplicate` (name taken in that work type) and `ErrGoCrumbsPageLimit` (15 pages of that work type) → `409`, `ErrGoCrumbsWorkTypeLocked` → `400`.
+
+---
+
+## 🔧 santa.go
+
+### Handler Struct
+
+```go
+type SantaHandler struct {
+    DB     *sql.DB
+    Mailer santa.Sender // nil when SANTA_SMTP_USER / SANTA_SMTP_PASSWORD aren't set
+}
+```
+
+### Endpoints (organizers only)
+
+All routes sit behind `OrganizerOnly`: the caller's email must be in `SANTA_ORGANIZERS`, otherwise `404`.
+
+| Method | Endpoint | Function | Description |
+|--------|----------|----------|-------------|
+| GET | `/api/santa/events` | `GetEvents` | Every year with participants and the caller's `my_recipient` |
+| POST | `/api/santa/events` | `CreateEvent` | New draft year; `201` |
+| POST | `/api/santa/events/record` | `RecordEvent` | A past draw with each participant's `gives_to`; `201` |
+| PUT | `/api/santa/events/:id` | `UpdateEvent` | Edit a draft |
+| DELETE | `/api/santa/events/:id` | `DeleteEvent` | Delete a year |
+| POST | `/api/santa/events/:id/test-send` | `TestSend` | Throwaway draw, every letter to the caller marked `[TEST]`; saves nothing |
+| POST | `/api/santa/events/:id/send` | `Send` | Draw, save (locks the year), email everyone; returns `SantaSendResult` |
+| POST | `/api/santa/events/:id/participants/:participantId/resend` | `Resend` | Email one participant again, same receiver; `502` if it fails again |
+
+- `cleanSantaEvent` trims, needs 3–30 participants with a name and unique emails, and an http(s) wishlist link or none. For a recorded draw, everyone must give to another participant and receive exactly once.
+- `draw` bans the pairs from `db.GetSantaLastYearPairs` (matched by email) and calls `santa.Draw` with a securely seeded generator. No valid circle → `409`.
+- **Secrecy:** responses never carry the draw; `withMyRecipient` adds only the caller's own receiver. The test send uses a different, unsaved draw, so it reveals nothing about the real one.
+- No `Mailer` → `503` before anything is drawn. One participant's failed email doesn't stop the others: their names come back in `failed`, and `Resend` retries them.
 
 ---
 

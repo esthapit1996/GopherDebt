@@ -13,6 +13,8 @@ type User struct {
 	Language        string    `json:"language"`
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
+	// Shows Secret Santa in the menu (organizers only); set on login and profile responses
+	CanSecretSanta bool `json:"can_secret_santa"`
 	// Goes into login tokens; bumped on password change / account deletion to invalidate older tokens
 	TokenVersion int `json:"-"`
 }
@@ -347,6 +349,53 @@ type GoCrumbsPageSummary struct {
 	Name      string    `json:"name"`
 	WorkType  string    `json:"work_type"`
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// SantaParticipantRequest is one person in a Secret Santa year. GivesTo (the email of who they
+// gave to) is only used when recording a past draw.
+type SantaParticipantRequest struct {
+	Name    string `json:"name" binding:"required,max=40"`
+	Email   string `json:"email" binding:"required,email,max=255"`
+	GivesTo string `json:"gives_to"`
+}
+
+// SantaEventRequest creates or edits a Secret Santa year, or records a past one
+type SantaEventRequest struct {
+	Year         int                       `json:"year" binding:"required,min=2000,max=2100"`
+	Budget       int                       `json:"budget" binding:"required,min=1,max=1000"`
+	WishlistURL  string                    `json:"wishlist_url" binding:"max=500"`
+	Participants []SantaParticipantRequest `json:"participants" binding:"required,dive"`
+}
+
+// SantaParticipant is one person in a Secret Santa year
+type SantaParticipant struct {
+	ID        int        `json:"id"`
+	Name      string     `json:"name"`
+	Email     string     `json:"email"`
+	EmailedAt *time.Time `json:"emailed_at"`
+	// Who they give to never leaves the server: the organizers take part too
+	ReceiverID *int `json:"-"`
+}
+
+// SantaEvent is one Secret Santa year. Status: draft (editable), sent (drawn and emailed, locked)
+// or recorded (a past draw typed in, so the next draw can avoid its pairs).
+type SantaEvent struct {
+	ID           int                `json:"id"`
+	Year         int                `json:"year"`
+	Budget       int                `json:"budget"`
+	WishlistURL  string             `json:"wishlist_url"`
+	Status       string             `json:"status"`
+	CreatedAt    time.Time          `json:"created_at"`
+	SentAt       *time.Time         `json:"sent_at"`
+	Participants []SantaParticipant `json:"participants"`
+	// The caller's own receiver, when the caller takes part and the year is drawn
+	MyRecipient string `json:"my_recipient,omitempty"`
+}
+
+// SantaSendResult is the year after sending, plus the names whose email didn't go out
+type SantaSendResult struct {
+	Event  *SantaEvent `json:"event"`
+	Failed []string    `json:"failed"`
 }
 
 // APIResponse is a standard API response wrapper

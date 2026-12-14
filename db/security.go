@@ -15,6 +15,7 @@ var appTables = []string{
 	"email_whitelist", "email_blacklist", "stash_expenses", "wish_items", "wish_lists", "wish_list_members",
 	"ai_usage", "gocrumbs_profiles", "gocrumbs_expenses", "gocrumbs_extra_pay",
 	"gocrumbs_pages", "gocrumbs_page_expenses", "gocrumbs_page_extra_pay", "migration_flags",
+	"santa_events", "santa_participants",
 }
 
 // Supabase's auto-generated REST API (PostgREST) runs as these roles
