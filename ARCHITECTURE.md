@@ -79,6 +79,9 @@ GopherDebt/
 │   ├── santa_readme.md  # 📖 Documentation
 │   ├── draw.go          # One random circle, avoiding last year's pairs
 │   ├── mail.go          # Letter (text + HTML) and SMTP sender
+│   ├── notice.go        # The address check's short email (no names)
+│   ├── bounces.go       # Reads bounces from the inbox (IMAP)
+│   ├── domain.go        # Does a domain take email; typo look-alikes
 │   └── access.go        # IsOrganizer (SANTA_ORGANIZERS)
 ├── middleware/          # Request processing
 │   ├── middleware_readme.md # 📖 Documentation
@@ -282,6 +285,16 @@ Starts listening for HTTP requests.
 │ subject, message │   email unique per year (ignoring case)
 │ rules, meme_url  │   the year's email texts, edited in the app
 └──────────────────┘
+
+┌──────────────────────┐   by lowercase email, across years (not per
+│ santa_address_checks │   year): "Check addresses" notice sent, the
+├──────────────────────┤   bounce if one came back, last inbox read
+│ email (PK)           │
+│ checked_at           │
+│ bounced_at           │
+│ bounce_reason        │
+│ scanned_at           │
+└──────────────────────┘
 
 Deprecated: the three tables above hold the old single profile. Their data was copied once into
 the page tables below (flag in migration_flags) and the page code never writes them.

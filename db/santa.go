@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"time"
 
 	"gopherdebt/models"
 	"gopherdebt/santa"
@@ -43,10 +44,36 @@ func santaContent(req *models.SantaEventRequest) (subject, message, rules, meme_
 		or(req.Rules, santa.DefaultRules), or(req.MemeURL, santa.DefaultMemeURL)
 }
 
-// santaParticipants loads participants grouped by event, in the order they were entered
+// Address check statuses (models.SantaParticipant.AddressStatus)
+const (
+	SantaAddressUnchecked = "unchecked"
+	SantaAddressPending   = "pending"
+	SantaAddressOK        = "ok"
+	SantaAddressBounced   = "bounced"
+)
+
+// santaAddressStatus: a check older than santa.CheckValidFor counts as none, and an address only
+// counts as working once the inbox was read santa.CheckWait or more after its notice
+func santaAddressStatus(checked, bounced, scanned *time.Time, now time.Time) string {
+	switch {
+	case checked == nil || checked.Before(now.Add(-santa.CheckValidFor)):
+		return SantaAddressUnchecked
+	case bounced != nil:
+		return SantaAddressBounced
+	case scanned != nil && !scanned.Before(checked.Add(santa.CheckWait)):
+		return SantaAddressOK
+	}
+	return SantaAddressPending
+}
+
+// santaParticipants loads participants grouped by event, in the order they were entered, with
+// their address check. where filters on p (santa_participants).
 func santaParticipants(d *sql.DB, where string, args ...any) (map[int][]models.SantaParticipant, error) {
 	rows, err := d.Query(
-		`SELECT event_id, id, name, email, receiver_id, emailed_at FROM santa_participants `+where+` ORDER BY position, id`,
+		`SELECT p.event_id, p.id, p.name, p.email, p.receiver_id, p.emailed_at,
+			a.checked_at, a.bounced_at, a.scanned_at, COALESCE(a.bounce_reason, '')
+		 FROM santa_participants p LEFT JOIN santa_address_checks a ON a.email = lower(p.email) `+where+`
+		 ORDER BY p.position, p.id`,
 		args...,
 	)
 	if err != nil {
@@ -54,11 +81,18 @@ func santaParticipants(d *sql.DB, where string, args ...any) (map[int][]models.S
 	}
 	defer rows.Close()
 	participants := map[int][]models.SantaParticipant{}
+	now := time.Now()
 	for rows.Next() {
 		var event_id int
 		var p models.SantaParticipant
-		if err := rows.Scan(&event_id, &p.ID, &p.Name, &p.Email, &p.ReceiverID, &p.EmailedAt); err != nil {
+		var bounced_at, scanned_at *time.Time
+		if err := rows.Scan(&event_id, &p.ID, &p.Name, &p.Email, &p.ReceiverID, &p.EmailedAt,
+			&p.AddressCheckedAt, &bounced_at, &scanned_at, &p.AddressBounce); err != nil {
 			return nil, err
+		}
+		p.AddressStatus = santaAddressStatus(p.AddressCheckedAt, bounced_at, scanned_at, now)
+		if p.AddressStatus != SantaAddressBounced {
+			p.AddressBounce = ""
 		}
 		participants[event_id] = append(participants[event_id], p)
 	}
@@ -109,7 +143,7 @@ func GetSantaEvent(d *sql.DB, eventID int) (*models.SantaEvent, error) {
 		if err != nil {
 			return nil, err
 		}
-		participants, err := santaParticipants(d, `WHERE event_id = $1`, eventID)
+		participants, err := santaParticipants(d, `WHERE p.event_id = $1`, eventID)
 		if err != nil {
 			return nil, err
 		}
@@ -327,4 +361,64 @@ func MarkSantaEmailed(d *sql.DB, participantID int) error {
 // SantaEmailKey is how participants are matched across years and to accounts
 func SantaEmailKey(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
+}
+
+// MarkSantaAddressChecked records that the check notice went out to email at at; a bounce or read
+// from an earlier check is forgotten
+func MarkSantaAddressChecked(d *sql.DB, email string, at time.Time) error {
+	_, err := d.Exec(
+		`INSERT INTO santa_address_checks (email, checked_at) VALUES ($1, $2)
+		 ON CONFLICT (email) DO UPDATE SET checked_at = EXCLUDED.checked_at, bounced_at = NULL, bounce_reason = '', scanned_at = NULL`,
+		SantaEmailKey(email), at.UTC(),
+	)
+	return err
+}
+
+// SantaBounceWindow returns when the oldest check still waiting for the inbox to be read went out;
+// ok is false when no check is waiting
+func SantaBounceWindow(d *sql.DB, now time.Time) (since time.Time, ok bool, err error) {
+	var oldest sql.NullTime
+	err = d.QueryRow(
+		`SELECT MIN(checked_at) FROM santa_address_checks
+		 WHERE bounced_at IS NULL AND checked_at > $1
+		   AND (scanned_at IS NULL OR scanned_at < checked_at + $2 * interval '1 second')`,
+		now.Add(-santa.CheckValidFor).UTC(), int(santa.CheckWait/time.Second),
+	).Scan(&oldest)
+	if err != nil || !oldest.Valid {
+		return time.Time{}, false, err
+	}
+	return oldest.Time, true, nil
+}
+
+// ApplySantaBounces records the bounces that answer a check (they came after its notice), then marks
+// every other check sent before scanned_at as read. scanned_at is when the inbox read started, so a
+// bounce that arrived during the read isn't missed. Returns how many addresses bounced.
+func ApplySantaBounces(d *sql.DB, bounces []santa.Bounce, scanned_at time.Time) (int, error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	bounced := 0
+	for _, b := range bounces {
+		result, err := tx.Exec(
+			`UPDATE santa_address_checks SET bounced_at = $2, bounce_reason = $3
+			 WHERE email = $1 AND bounced_at IS NULL AND checked_at <= $2`,
+			SantaEmailKey(b.Email), b.At.UTC(), b.Reason,
+		)
+		if err != nil {
+			return 0, err
+		}
+		if rows, err := result.RowsAffected(); err == nil {
+			bounced += int(rows)
+		}
+	}
+	if _, err := tx.Exec(
+		`UPDATE santa_address_checks SET scanned_at = $1 WHERE bounced_at IS NULL AND checked_at <= $1`,
+		scanned_at.UTC(),
+	); err != nil {
+		return 0, err
+	}
+	return bounced, tx.Commit()
 }

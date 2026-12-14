@@ -382,6 +382,16 @@ func RunMigrations(db *sql.DB) error {
 		`ALTER TABLE santa_events ADD COLUMN IF NOT EXISTS message TEXT NOT NULL DEFAULT ` + pq.QuoteLiteral(santa.DefaultMessage),
 		`ALTER TABLE santa_events ADD COLUMN IF NOT EXISTS rules TEXT NOT NULL DEFAULT ` + pq.QuoteLiteral(santa.DefaultRules),
 		`ALTER TABLE santa_events ADD COLUMN IF NOT EXISTS meme_url VARCHAR(500) NOT NULL DEFAULT ` + pq.QuoteLiteral(santa.DefaultMemeURL),
+		// Secret Santa address checks, by lowercase email across years (times in UTC): when the check
+		// notice went out, the bounce if one came back, and when the inbox was last read for it
+		`CREATE TABLE IF NOT EXISTS santa_address_checks (
+			email VARCHAR(255) PRIMARY KEY,
+			checked_at TIMESTAMP NOT NULL,
+			bounced_at TIMESTAMP,
+			bounce_reason VARCHAR(300) NOT NULL DEFAULT '',
+			scanned_at TIMESTAMP
+		)`,
+		`ALTER TABLE santa_address_checks ENABLE ROW LEVEL SECURITY`,
 	}
 
 	for i, migration := range migrations {

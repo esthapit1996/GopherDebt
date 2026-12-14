@@ -445,7 +445,10 @@ Named GoCrumbs budgets (e.g. one per month). Methods on `GoCrumbsHandler`.
 ```go
 type SantaHandler struct {
     DB     *sql.DB
-    Mailer santa.Sender // nil when SANTA_SMTP_USER / SANTA_SMTP_PASSWORD aren't set
+    Mailer santa.Sender       // nil when SANTA_SMTP_USER / SANTA_SMTP_PASSWORD aren't set
+    Inbox  santa.BounceReader // the same account's inbox, for bounces; nil like Mailer
+    // MailDomain says whether a domain takes email (santa.CanReceiveMail); nil skips the check
+    MailDomain func(ctx context.Context, domain string) (bool, error)
 }
 ```
 
@@ -464,14 +467,17 @@ All routes sit behind `OrganizerOnly`: the caller's email must be in `SANTA_ORGA
 | DELETE | `/api/santa/events/:id` | `DeleteEvent` | Delete a year |
 | GET | `/api/santa/organizers` | `GetOrganizers` | `[]models.SantaOrganizer`: who a test send can go to |
 | POST | `/api/santa/events/:id/test-send` | `TestSend` | Throwaway draw (last year's pairs allowed), every letter marked `[TEST]` to one organizer (`to`, default the caller; anyone else `400`); saves nothing |
-| POST | `/api/santa/events/:id/send` | `Send` | Draw, save (locks the year), email everyone; returns `SantaSendResult` |
+| POST | `/api/santa/events/:id/check-addresses` | `CheckAddresses` | Sends the check `santa.Notice` (no names) to each participant of a draft whose address is unchecked or bounced; returns `models.SantaCheckResult` |
+| POST | `/api/santa/bounces/scan` | `ScanBounces` | Reads the inbox for bounces to the checks still waiting (`db.SantaBounceWindow`) and records them (`db.ApplySantaBounces`); `{read, bounced}`. `502` when the inbox can't be read, `503` without email set up |
+| POST | `/api/santa/events/:id/send` | `Send` | Draw, save (locks the year), email everyone; returns `SantaSendResult`. `409` while an address bounced |
 | POST | `/api/santa/events/:id/participants/:participantId/resend` | `Resend` | Email one participant again, same receiver; `502` if it fails again |
 
 - `cleanSantaEvent` trims, needs 3–30 participants with a name and unique emails, and an http(s) wishlist link or none. For a recorded draw, everyone must give to another participant and receive exactly once. Email texts left out (null) get the `santa.Default*` texts.
 - `cleanSantaContent` trims the email texts (keeping line breaks inside, Windows ones made plain) and runs `santa.CheckContent`: a one-line subject of 1–150 characters, a message with `{recipient}`, at most 2000 characters each for message and rules, and an http(s) meme link or none.
+- `checkDomains` (create and edit, not record) refuses an address whose domain is one typo away from a big provider's (`santa.LikelyTypo`) or surely takes no email (`MailDomain`, 5 s for all lookups, each domain once); a lookup error lets it through.
 - `draw` calls `santa.Draw` with a securely seeded generator. The real draw bans the pairs from `db.GetSantaLastYearPairs` (matched by email); no valid circle → `409`. A test draw doesn't: if it did, the name someone never gets across many test sends would give away who they had last year.
 - **Secrecy:** responses never carry the draw; `withMyRecipient` adds only the caller's own receiver. The test send uses a different, unsaved draw, so it reveals nothing about the real one.
-- No `Mailer` → `503`, and a mail login that fails (`Mailer.Check`, e.g. a rotated password not updated on Fly) → `502`, both before anything is drawn. One participant's failed email doesn't stop the others: their names come back in `failed`, and `Resend` retries them.
+- No `Mailer` → `503`, and a mail login that fails (`Mailer.Check`, e.g. a rotated password not updated on Fly) → `502`, both before anything is drawn or checked. One participant's failed email doesn't stop the others: their names come back in `failed`, and `Resend` retries them.
 
 ---
 

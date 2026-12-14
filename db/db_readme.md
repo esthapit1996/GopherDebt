@@ -201,6 +201,7 @@ For each expense_payment:
 | `migration_flags` | One row per one-time data migration that has run, so it never runs twice |
 | `santa_events` | One Secret Santa year: `year` (unique), `budget` (€), `wishlist_url`, `status` (`draft`, `sent`, `recorded`), `created_by`, `sent_at`, and its email: `subject`, `message`, `rules`, `meme_url` (added with `ADD COLUMN IF NOT EXISTS`; their defaults, which years from before got, are the `santa.Default*` texts) |
 | `santa_participants` | A year's participants: `name`, `email` (unique per year ignoring case), `receiver_id` (the draw; unique per year), `emailed_at`, `position`. Deleted with the year |
+| `santa_address_checks` | Address checks by lowercase `email` (primary key), across years, times in UTC: `checked_at` (the notice went out), `bounced_at` and `bounce_reason` (a bounce that came after it), `scanned_at` (the inbox was last read for it) |
 | `email_whitelist` | Approved registration emails |
 | `email_blacklist` | Blocked registration emails |
 
@@ -360,6 +361,11 @@ These single-profile functions and tables are deprecated: they only serve `/api/
 | `SaveSantaDraw` | `db *sql.DB, eventID int, receivers map[int]int` | `error` | Stores the draw (giver → receiver participant ID) and marks the year `sent`; `ErrSantaLocked`, `ErrSantaChanged` |
 | `MarkSantaEmailed` | `db *sql.DB, participantID int` | `error` | Sets `emailed_at` |
 | `SantaEmailKey` | `email string` | `string` | Trimmed lowercase email: how participants are matched across years and to accounts |
+| `MarkSantaAddressChecked` | `db *sql.DB, email string, at time.Time` | `error` | The check notice went out at `at`; an earlier bounce or read is forgotten |
+| `SantaBounceWindow` | `db *sql.DB, now time.Time` | `time.Time, bool, error` | When the oldest check still waiting for a read went out; `false` when none waits |
+| `ApplySantaBounces` | `db *sql.DB, bounces []santa.Bounce, scanned_at time.Time` | `int, error` | Records each bounce that came after its check's notice, then marks every other check sent before `scanned_at` as read; returns how many bounced |
+
+Participants come back with their address check (joined by email): `AddressStatus` is `unchecked` (none, or older than `santa.CheckValidFor`), `bounced`, `ok` (read `santa.CheckWait` or more after the notice, no bounce) or `pending`.
 
 - **Locking:** `UpdateSantaEvent` and `SaveSantaDraw` lock the year's row (`FOR UPDATE`) and only go on while it's a draft, so a double click can't draw twice and an edit can't slip in during a draw.
 - **Secrecy:** `models.SantaParticipant.ReceiverID` is `json:"-"`, so the draw never reaches a response. `santa_test.go` checks the JSON.
