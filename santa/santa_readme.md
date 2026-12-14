@@ -46,6 +46,7 @@ Placeholders, filled in per letter: `{name}` (the giver) and `{recipient}`, bold
 - `CheckContent(subject, message, rules, meme_url)` is what the API accepts: a one-line subject of 1–150 characters, a message containing `{recipient}`, message and rules of at most 2000 characters each, and an http(s) meme link or none.
 - `DefaultSubject`, `DefaultMessage`, `DefaultRules` and `DefaultMemeURL` are what the app sent before the texts became editable. `TestRenderDefaultsUnchanged` compares them with `testdata/`.
 - `Mailer.Send(to, letter)` builds a `multipart/alternative` message (quoted-printable, UTF-8 subject) and sends it over TLS to `SANTA_SMTP_ADDR` (default `smtp.gmail.com:465`) as `SANTA_SMTP_USER` with `SANTA_SMTP_PASSWORD` (a Gmail app password). Each send has a 30 s deadline.
+- `Mailer.Check()` only logs in and out, sending nothing. The handler calls it before every send, so a wrong password stops a year from being drawn and locked with nobody emailed.
 - `MailerFromEnv()` returns nil when the user or password is missing; the handler then answers `503`. `FromHeader(address)` is how the sender shows (`"Secret Santa" <address>`), in the email and in the preview.
 
 ---

@@ -250,6 +250,7 @@ func (l Letter) Render() (text, html_body string, err error) {
 type Sender interface {
 	Send(to string, l Letter) error
 	From() string // the sending address
+	Check() error // logs in without sending, so a wrong password shows before anything is drawn
 }
 
 // Mailer sends over SMTP with implicit TLS (Gmail: smtp.gmail.com:465, with an app password)
@@ -282,32 +283,52 @@ func (m *Mailer) From() string {
 	return m.User
 }
 
+// connect opens a logged-in SMTP session; the caller closes it
+func (m *Mailer) connect() (*smtp.Client, error) {
+	host, _, err := net.SplitHostPort(m.Addr)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: smtp_timeout}, "tcp", m.Addr, &tls.Config{ServerName: host})
+	if err != nil {
+		return nil, err
+	}
+	if err := conn.SetDeadline(time.Now().Add(smtp_timeout)); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	client, err := smtp.NewClient(conn, host)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if err := client.Auth(smtp.PlainAuth("", m.User, m.Password, host)); err != nil {
+		client.Close()
+		return nil, err
+	}
+	return client, nil
+}
+
+// Check logs in and out again, sending nothing
+func (m *Mailer) Check() error {
+	client, err := m.connect()
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	return client.Quit()
+}
+
 func (m *Mailer) Send(to string, l Letter) error {
 	msg, err := buildMessage(m.User, to, l)
 	if err != nil {
 		return err
 	}
-	host, _, err := net.SplitHostPort(m.Addr)
+	client, err := m.connect()
 	if err != nil {
-		return err
-	}
-	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: smtp_timeout}, "tcp", m.Addr, &tls.Config{ServerName: host})
-	if err != nil {
-		return err
-	}
-	if err := conn.SetDeadline(time.Now().Add(smtp_timeout)); err != nil {
-		conn.Close()
-		return err
-	}
-	client, err := smtp.NewClient(conn, host)
-	if err != nil {
-		conn.Close()
 		return err
 	}
 	defer client.Close()
-	if err := client.Auth(smtp.PlainAuth("", m.User, m.Password, host)); err != nil {
-		return err
-	}
 	if err := client.Mail(m.User); err != nil {
 		return err
 	}
