@@ -10,6 +10,7 @@ A full-featured expense sharing and personal finance backend built with Go, Gin,
 - **GopherStash** — Personal expense tracker with categories and spending summaries
 - **GoWish** — Wishlist of things to buy (name, why, link, cost), personal or in shared wish groups (separate from debt groups)
 - **GoCrumbs** — Monthly "what's left" calculator: German gross-to-net (Lohnsteuer, Soli, church tax, social insurance; employees and Werkstudenten) minus rent, savings and subscriptions. Up to 15 named pages per user and work type (e.g. one per month), no AI
+- **Secret Santa** — Organizers only (`SANTA_ORGANIZERS`): one draw per year as one circle (nobody draws themselves, nobody just swaps), never last year's pairs, emailed to every participant (accounts not needed). Nobody can see the draw, the organizers included, except their own receiver
 - **Receipt Scanning** — AI-powered receipt parsing via OpenAI (default model `gpt-6-luna`)
 - **Currency Conversion** — Live exchange rates and historical trend data
 - **Suggestion Box** — Feature suggestions with voting, comments, and status tracking
@@ -42,6 +43,10 @@ go build -o gopherdebt .
 | `OPENAI_API_KEY` | No | — | OpenAI API key for receipt scanning (without it, the app uses on-device OCR) |
 | `OPENAI_RECEIPT_MODEL` | No | `gpt-6-luna` | OpenAI model that reads receipts and, as a fallback, product pages for wish links |
 | `AI_DAILY_RECEIPT_SCANS` | No | `20` | AI receipt scans per user per day (over it: on-device OCR); `0` turns AI scanning off |
+| `SANTA_ORGANIZERS` | No | — | Comma-separated emails of the accounts that see Secret Santa. Unset: nobody (the feature is off). A Fly secret, so the emails stay out of this repo |
+| `SANTA_SMTP_USER` | No | — | Gmail address that sends the Secret Santa emails. Without it (or the password), drawing and sending answer `503` |
+| `SANTA_SMTP_PASSWORD` | No | — | That account's Gmail app password |
+| `SANTA_SMTP_ADDR` | No | `smtp.gmail.com:465` | SMTP server (implicit TLS) |
 | `AI_DAILY_WISH_LOOKUPS` | No | `50` | AI calls for wish links per user per day (page reading + name shortening; shop data is free and doesn't count). `0` turns the wish AI off (shop data only, long names cut at a word); fly.toml sets `0` for now |
 
 ## API Endpoints
@@ -203,6 +208,21 @@ Budgets are saved as **pages**: each has a name the user picks (e.g. "January" o
 | DELETE | `/api/gocrumbs/pages/:id` | Delete a page |
 | POST | `/api/gocrumbs/calculate` | Calculate net pay and what's left for the given inputs, without saving |
 | GET / PUT | `/api/gocrumbs` | **Deprecated**: the old single profile, kept only until the frontend uses pages. Its data was copied once into a page named "My budget" |
+
+### Secret Santa (Protected, organizers only)
+
+Only accounts whose email is in `SANTA_ORGANIZERS` get through; everyone else gets `404`, and `/api/profile` and `/api/login` return `can_secret_santa` so the menu only shows it to organizers. Participants are a name and an email each, and need no account. A year is `draft` (editable), then `sent` (drawn, emailed and locked), or `recorded` (a past draw typed in). The draw makes one circle and avoids every pair of the latest earlier `sent` or `recorded` year. The pairs are never returned: `my_recipient` is only the caller's own receiver.
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/santa/events` | Every year, newest first, with participants (`emailed_at` each) and `my_recipient` |
+| POST | `/api/santa/events` | Create a draft year: `year`, `budget` (€), `wishlist_url` (optional, http/https), `participants` (3–30, `name` + `email`, emails unique). `409` when the year exists |
+| POST | `/api/santa/events/record` | Record a past draw: as above, plus each participant's `gives_to` (an email). Everyone gives and receives exactly once |
+| PUT | `/api/santa/events/:id` | Edit a draft year (`409` once sent or recorded) |
+| DELETE | `/api/santa/events/:id` | Delete a year (any status) |
+| POST | `/api/santa/events/:id/test-send` | Dry run: a throwaway draw, every letter emailed to the caller with a `[TEST]` subject. Nothing is saved |
+| POST | `/api/santa/events/:id/send` | Draw, lock and email everyone. Returns the year and `failed` (names whose email didn't go out). `409` when no draw avoids last year's pairs |
+| POST | `/api/santa/events/:id/participants/:participantId/resend` | Email one participant of a sent year again, same receiver |
 
 ### Access Control (Protected, Founder Only)
 
@@ -387,6 +407,7 @@ Max 14 MB (413 if larger), to keep server memory bounded. JPEG, PNG, WEBP or GIF
 │   ├── gocrumbs.go        # GoCrumbs single profile (deprecated), expense + extra pay lines
 │   ├── gocrumbs_pages.go  # GoCrumbs pages (15 per work type) + one-time copy of the old profiles
 │   ├── gocrumbs_pages_test.go # GoCrumbs pages against a real Postgres (opt-in, see Testing)
+│   ├── santa.go           # Secret Santa years, participants and the stored draw
 │   ├── access_control.go  # Email whitelist/blacklist
 │   └── retry.go           # Generic retry with backoff for transient DB errors
 ├── handlers/
@@ -405,6 +426,7 @@ Max 14 MB (413 if larger), to keep server memory bounded. JPEG, PNG, WEBP or GIF
 │   ├── wish_lists.go      # GoWish shared group endpoints
 │   ├── gocrumbs.go        # GoCrumbs endpoints (calculate + deprecated single profile)
 │   ├── gocrumbs_pages.go  # GoCrumbs page endpoints
+│   ├── santa.go           # Secret Santa endpoints (organizers only)
 │   ├── access_control.go  # Whitelist/blacklist (founder only)
 │   ├── receipt.go         # AI receipt scanning via OpenAI
 │   ├── handlers_test.go   # Handler tests
@@ -421,6 +443,10 @@ Max 14 MB (413 if larger), to keep server memory bounded. JPEG, PNG, WEBP or GIF
 │   ├── social.go          # Employee social insurance, Midijob, Werkstudent
 │   ├── calc.go            # Calculate(Input) → Result
 │   └── testdata/          # The BMF's official check tables, used as test reference
+├── santa/                 # Secret Santa: the draw, the email, organizer check (see santa/santa_readme.md)
+│   ├── draw.go            # One random circle, avoiding banned pairs
+│   ├── mail.go            # The letter (text + HTML) and the SMTP sender
+│   └── access.go          # IsOrganizer (SANTA_ORGANIZERS)
 ├── middleware/
 │   ├── auth.go            # JWT authentication
 │   ├── active_user.go     # Rejects deleted/blacklisted accounts, outdated tokens
@@ -436,9 +462,9 @@ Max 14 MB (413 if larger), to keep server memory bounded. JPEG, PNG, WEBP or GIF
 go test ./...
 ```
 
-Over 100 tests covering authentication, group operations, expense validation, GopherStash, GoWish (personal + shared) and GoCrumbs validation, the GoCrumbs tax engine (checked against the BMF's official reference tables) and middleware.
+Over 100 tests covering authentication, group operations, expense validation, GopherStash, GoWish (personal + shared) and GoCrumbs validation, the GoCrumbs tax engine (checked against the BMF's official reference tables), the Secret Santa draw and email, and middleware.
 
-The GoCrumbs page tests in `db/` need a real PostgreSQL and are skipped without one. They **wipe** the database they get, so they only run against a database whose name ends in `_test`:
+The database tests in `db/` (GoCrumbs pages, groups, debt overview, settlements, Secret Santa) need a real PostgreSQL and are skipped without one. They **wipe** the database they get, so they only run against a database whose name ends in `_test`:
 
 ```bash
 createdb gopherdebt_test

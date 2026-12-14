@@ -29,6 +29,7 @@ This folder contains all database operations for GopherDebt. Each file handles C
 | `wish_lists.go` | GoWish shared wish groups |
 | `gocrumbs.go` | GoCrumbs single budget profile (deprecated, replaced by pages), expense lines and extra pay lines |
 | `gocrumbs_pages.go` | GoCrumbs pages (named budgets, 15 per work type) and the one-time copy of the old profiles into pages |
+| `santa.go` | Secret Santa years, participants and the stored draw |
 | `access_control.go` | Email whitelist/blacklist management |
 | `retry.go` | Generic retry with backoff for transient DB errors |
 | `migrations.go` | Database schema creation and updates |
@@ -198,6 +199,8 @@ For each expense_payment:
 | `gocrumbs_page_expenses` | A page's expense lines (like `gocrumbs_expenses`, keyed by `page_id`, deleted with the page) |
 | `gocrumbs_page_extra_pay` | A page's extra pay lines (like `gocrumbs_extra_pay`, keyed by `page_id`, deleted with the page) |
 | `migration_flags` | One row per one-time data migration that has run, so it never runs twice |
+| `santa_events` | One Secret Santa year: `year` (unique), `budget` (€), `wishlist_url`, `status` (`draft`, `sent`, `recorded`), `created_by`, `sent_at` |
+| `santa_participants` | A year's participants: `name`, `email` (unique per year ignoring case), `receiver_id` (the draw; unique per year), `emailed_at`, `position`. Deleted with the year |
 | `email_whitelist` | Approved registration emails |
 | `email_blacklist` | Blocked registration emails |
 
@@ -331,6 +334,35 @@ These single-profile functions and tables are deprecated: they only serve `/api/
 - **Parallel saves:** `UpdateGoCrumbsPage` locks the page row first, so two saves of one page run one after the other and can't duplicate lines.
 - **One-time copy:** the flag `gocrumbs_profiles_copied_to_pages` is inserted into `migration_flags` in the same transaction as the copy. A rerun, or a second machine booting at the same time (it waits on the flag's primary key), copies nothing, and deleting every page later doesn't bring "My budget" back. The old tables are only read.
 - **Tests:** `gocrumbs_pages_test.go` runs against a real PostgreSQL given in `GOPHERDEBT_TEST_DATABASE_URL` (skipped without it). It wipes that database, so it refuses any database whose name doesn't end in `_test`.
+
+---
+
+## 🔧 santa.go
+
+### Variables
+
+| Name | Description |
+|------|-------------|
+| `SantaDraft`, `SantaSent`, `SantaRecorded` | Year statuses |
+| `ErrSantaLocked` | The year is sent or recorded, so it can't be edited or drawn again |
+| `ErrSantaChanged` | The participants changed while a draw was being saved |
+
+### Functions
+
+| Function | Parameters | Returns | Description |
+|----------|------------|---------|-------------|
+| `GetSantaEvents` | `db *sql.DB` | `[]models.SantaEvent, error` | Every year, newest first, with participants in the order entered |
+| `GetSantaEvent` | `db *sql.DB, eventID int` | `*models.SantaEvent, error` | One year; `ErrNotFound` |
+| `CreateSantaEvent` | `db *sql.DB, createdBy int, req *models.SantaEventRequest, status string` | `*models.SantaEvent, error` | A draft year, or with `SantaRecorded` a past draw whose pairs come from each `gives_to`. `ErrDuplicate` for a taken year or a repeated email |
+| `UpdateSantaEvent` | `db *sql.DB, eventID int, req *models.SantaEventRequest` | `*models.SantaEvent, error` | Replaces a draft's details and participants; `ErrSantaLocked`, `ErrDuplicate`, `ErrNotFound` |
+| `DeleteSantaEvent` | `db *sql.DB, eventID int` | `error` | Deletes the year and its participants; `ErrNotFound` |
+| `GetSantaLastYearPairs` | `db *sql.DB, year int` | `[]SantaEmailPair, error` | Giver → receiver (lowercase emails) of the latest `sent` or `recorded` year before `year`; drafts don't count |
+| `SaveSantaDraw` | `db *sql.DB, eventID int, receivers map[int]int` | `error` | Stores the draw (giver → receiver participant ID) and marks the year `sent`; `ErrSantaLocked`, `ErrSantaChanged` |
+| `MarkSantaEmailed` | `db *sql.DB, participantID int` | `error` | Sets `emailed_at` |
+| `SantaEmailKey` | `email string` | `string` | Trimmed lowercase email: how participants are matched across years and to accounts |
+
+- **Locking:** `UpdateSantaEvent` and `SaveSantaDraw` lock the year's row (`FOR UPDATE`) and only go on while it's a draft, so a double click can't draw twice and an edit can't slip in during a draw.
+- **Secrecy:** `models.SantaParticipant.ReceiverID` is `json:"-"`, so the draw never reaches a response. `santa_test.go` checks the JSON.
 
 ---
 

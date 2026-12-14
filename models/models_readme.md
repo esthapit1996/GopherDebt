@@ -32,9 +32,13 @@ These represent records stored in the database.
 | `Email` | `string` | `email` | Unique email address |
 | `PasswordHash` | `string` | `-` | Bcrypt hash (never sent to client!) |
 | `Name` | `string` | `name` | Display name |
+| `Avatar` | `string` | `avatar` | Chosen avatar |
 | `ThemePreference` | `string` | `theme_preference` | UI theme (dark, light, etc.) |
+| `Language` | `string` | `language` | UI language (`en`, `it`) |
 | `CreatedAt` | `time.Time` | `created_at` | When account was created |
 | `UpdatedAt` | `time.Time` | `updated_at` | Last profile update |
+| `CanSecretSanta` | `bool` | `can_secret_santa` | Organizer of Secret Santa (`SANTA_ORGANIZERS`); set on login and profile responses, `false` elsewhere |
+| `TokenVersion` | `int` | `-` | Goes into login tokens; bumped on password change or deletion |
 
 ### Group
 
@@ -280,7 +284,36 @@ A GoCrumbs budget profile, used to save it and to calculate. Inputs only, never 
 
 ---
 
+### SantaParticipantRequest
+
+| Field | Type | Validation | Description |
+|-------|------|------------|-------------|
+| `Name` | `string` | `required,max=40` | Name used in the emails |
+| `Email` | `string` | `required,email,max=255` | Where their letter goes; unique within the year |
+| `GivesTo` | `string` | — | Only for a recorded past draw: the email of who they gave to |
+
+### SantaEventRequest
+
+| Field | Type | Validation | Description |
+|-------|------|------------|-------------|
+| `Year` | `int` | `required,min=2000,max=2100` | One per year |
+| `Budget` | `int` | `required,min=1,max=1000` | Gift limit in € |
+| `WishlistURL` | `string` | `max=500` | Optional http(s) link put in the emails |
+| `Participants` | `[]SantaParticipantRequest` | `required,dive` | 3–30 people (checked by the handler) |
+
 ## 📤 Response Models
+
+### SantaEvent
+
+One Secret Santa year: `ID` (`id`), `Year` (`year`), `Budget` (`budget`), `WishlistURL` (`wishlist_url`), `Status` (`status`: `draft`, `sent` or `recorded`), `CreatedAt` (`created_at`), `SentAt` (`sent_at`), `Participants` (`participants`) and `MyRecipient` (`my_recipient`, omitted when empty: the caller's own receiver).
+
+### SantaParticipant
+
+`ID` (`id`), `Name` (`name`), `Email` (`email`), `EmailedAt` (`emailed_at`, null until their email went out) and `ReceiverID` (`json:"-"`: the draw never leaves the server).
+
+### SantaSendResult
+
+`Event` (`event`) after sending and `Failed` (`failed`): names whose email didn't go out.
 
 ### LoginResponse
 

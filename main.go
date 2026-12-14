@@ -74,6 +74,7 @@ func main() {
 	wishHandler := handlers.NewWishHandler(database)
 	wishListHandler := handlers.NewWishListHandler(database)
 	goCrumbsHandler := handlers.NewGoCrumbsHandler(database)
+	santaHandler := handlers.NewSantaHandler(database)
 
 	// Setup router
 	r := gin.Default()
@@ -265,6 +266,17 @@ func main() {
 
 		// Admin routes (founder only)
 		api.POST("/admin/reset-finances", accessControlHandler.ResetFinances)
+
+		// Secret Santa (organizers in SANTA_ORGANIZERS only; everyone else gets 404)
+		santaRoutes := api.Group("/santa", santaHandler.OrganizerOnly)
+		santaRoutes.GET("/events", santaHandler.GetEvents)
+		santaRoutes.POST("/events", santaHandler.CreateEvent)
+		santaRoutes.POST("/events/record", santaHandler.RecordEvent)
+		santaRoutes.PUT("/events/:id", santaHandler.UpdateEvent)
+		santaRoutes.DELETE("/events/:id", santaHandler.DeleteEvent)
+		santaRoutes.POST("/events/:id/test-send", santaHandler.TestSend)
+		santaRoutes.POST("/events/:id/send", santaHandler.Send)
+		santaRoutes.POST("/events/:id/participants/:participantId/resend", santaHandler.Resend)
 	}
 
 	// Start server
